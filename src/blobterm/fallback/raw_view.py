@@ -19,10 +19,12 @@ from blobterm.theme import COLORS, mono_font
 
 try:  # pragma: no cover - import guard
     import pyte
-    from pyte import modes as pyte_modes
 except ImportError:  # pragma: no cover
     pyte = None
-    pyte_modes = None
+
+# pyte stores DEC private mode ``?n`` as ``n << 5`` and has no constant for
+# cursor-key application mode (DECCKM, ``ESC [ ? 1 h``), so define it here.
+DECCKM = 1 << 5
 
 _PYTE_COLORS = {
     "black": PALETTE_16[0], "red": PALETTE_16[1], "green": PALETTE_16[2], "brown": PALETTE_16[3],
@@ -36,14 +38,18 @@ _PYTE_COLORS = {
 _KEYMAP = {
     Qt.Key.Key_Return: b"\r", Qt.Key.Key_Enter: b"\r", Qt.Key.Key_Backspace: b"\x7f",
     Qt.Key.Key_Tab: b"\t", Qt.Key.Key_Backtab: b"\x1b[Z", Qt.Key.Key_Escape: b"\x1b",
-    Qt.Key.Key_Home: b"\x1b[H", Qt.Key.Key_End: b"\x1b[F", Qt.Key.Key_Insert: b"\x1b[2~",
+    Qt.Key.Key_Insert: b"\x1b[2~",
     Qt.Key.Key_Delete: b"\x1b[3~", Qt.Key.Key_PageUp: b"\x1b[5~", Qt.Key.Key_PageDown: b"\x1b[6~",
     Qt.Key.Key_F1: b"\x1bOP", Qt.Key.Key_F2: b"\x1bOQ", Qt.Key.Key_F3: b"\x1bOR", Qt.Key.Key_F4: b"\x1bOS",
     Qt.Key.Key_F5: b"\x1b[15~", Qt.Key.Key_F6: b"\x1b[17~", Qt.Key.Key_F7: b"\x1b[18~",
     Qt.Key.Key_F8: b"\x1b[19~", Qt.Key.Key_F9: b"\x1b[20~", Qt.Key.Key_F10: b"\x1b[21~",
     Qt.Key.Key_F11: b"\x1b[23~", Qt.Key.Key_F12: b"\x1b[24~",
 }
-_ARROWS = {Qt.Key.Key_Up: b"A", Qt.Key.Key_Down: b"B", Qt.Key.Key_Right: b"C", Qt.Key.Key_Left: b"D"}
+# Cursor keys: final byte of ``ESC [ x`` (normal) / ``ESC O x`` (application mode).
+_CURSOR_KEYS = {
+    Qt.Key.Key_Up: b"A", Qt.Key.Key_Down: b"B", Qt.Key.Key_Right: b"C", Qt.Key.Key_Left: b"D",
+    Qt.Key.Key_Home: b"H", Qt.Key.Key_End: b"F",
+}
 
 
 def _color(value: str, default: str) -> str:
@@ -192,15 +198,22 @@ class RawView(QTextEdit):
         if data:
             self.key_bytes.emit(data)
 
+    @property
+    def application_cursor_keys(self) -> bool:
+        return self._screen is not None and DECCKM in self._screen.mode
+
     def encode_key(self, event: QKeyEvent) -> bytes:
         key, mods = event.key(), event.modifiers()
         ctrl = bool(mods & Qt.KeyboardModifier.ControlModifier)
         alt = bool(mods & Qt.KeyboardModifier.AltModifier)
+        shift = bool(mods & Qt.KeyboardModifier.ShiftModifier)
         out = b""
-        if key in _ARROWS:
-            app_mode = (self._screen is not None and pyte_modes is not None
-                        and pyte_modes.DECCKM in self._screen.mode)
-            out = (b"\x1bO" if app_mode else b"\x1b[") + _ARROWS[key]
+        if key in _CURSOR_KEYS:
+            final = _CURSOR_KEYS[key]
+            xterm_mod = 1 + shift + 2 * alt + 4 * ctrl
+            if xterm_mod > 1:  # e.g. Ctrl+Left -> ESC [ 1 ; 5 D
+                return b"\x1b[1;%d" % xterm_mod + final
+            return (b"\x1bO" if self.application_cursor_keys else b"\x1b[") + final
         elif ctrl and Qt.Key.Key_A <= key <= Qt.Key.Key_Z:
             out = bytes([key - Qt.Key.Key_A + 1])
         elif ctrl and key == Qt.Key.Key_Space:

@@ -138,3 +138,74 @@ def test_bridge_payloads(qapp, window, tmp_path):
     files = list(tmp_path.glob("blob_*.txt"))
     assert len(files) == 1 and files[0].read_text() == "saved data\n"
     assert window.input_bar.text() == files[0].name
+
+
+def _key(qapp, widget, key, mods=None):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+
+    QTest.keyClick(widget, key, mods or Qt.KeyboardModifier.NoModifier)
+    qapp.processEvents()
+
+
+def test_raw_view_key_encoding(qapp):
+    from PySide6.QtCore import Qt
+
+    from blobterm.fallback.raw_view import RawView
+
+    v = RawView()
+    got = []
+    v.key_bytes.connect(got.append)
+    K, M = Qt.Key, Qt.KeyboardModifier
+    for k in (K.Key_Up, K.Key_Down, K.Key_Right, K.Key_Left, K.Key_Home, K.Key_End):
+        _key(qapp, v, k)
+    assert got == [b"\x1b[A", b"\x1b[B", b"\x1b[C", b"\x1b[D", b"\x1b[H", b"\x1b[F"]
+    got.clear()
+    v.feed_bytes(b"\x1b[?1h")  # application cursor keys (vim, less, htop, nano)
+    _key(qapp, v, K.Key_Up)
+    _key(qapp, v, K.Key_Left, M.ControlModifier)
+    _key(qapp, v, K.Key_Tab)
+    _key(qapp, v, K.Key_X, M.ControlModifier)
+    assert got == [b"\x1bOA", b"\x1b[1;5D", b"\t", b"\x18"]
+    got.clear()
+    v.feed_bytes(b"\x1b[?1l")
+    _key(qapp, v, K.Key_Down)
+    assert got == [b"\x1b[B"]
+
+
+@pytest.mark.skipif(not shutil.which("less"), reason="less not installed")
+def test_arrow_keys_scroll_less(qapp, window, tmp_path):
+    from PySide6.QtCore import Qt
+
+    (tmp_path / "lines.txt").write_text("".join(f"line-{i:03d}\n" for i in range(300)))
+    window.run_command("LESS= less lines.txt")
+    rv = window.raw_view
+    assert wait_until(qapp, lambda: window.stack.currentWidget() is rv and "line-000" in rv.screen_text(), 5)
+    for _ in range(5):
+        _key(qapp, rv, Qt.Key.Key_Down)
+    assert wait_until(qapp, lambda: rv.screen_text().startswith("line-005"), 5), rv.screen_text()[:80]
+    _key(qapp, rv, Qt.Key.Key_Up)
+    assert wait_until(qapp, lambda: rv.screen_text().startswith("line-004"), 5)
+    _key(qapp, rv, Qt.Key.Key_Q)
+    assert wait_until(qapp, lambda: not window._busy, 5)
+    assert window.stack.currentWidget() is window.feed
+
+
+@pytest.mark.skipif(not shutil.which("nano"), reason="nano not installed")
+def test_arrow_keys_move_cursor_in_nano(qapp, window, tmp_path):
+    from PySide6.QtCore import Qt
+
+    f = tmp_path / "edit.txt"
+    f.write_text("abc\ndef\n")
+    window.run_command("nano --ignorercfiles edit.txt")
+    rv = window.raw_view
+    assert wait_until(qapp, lambda: window.stack.currentWidget() is rv and "def" in rv.screen_text(), 5)
+    _key(qapp, rv, Qt.Key.Key_Down)
+    _key(qapp, rv, Qt.Key.Key_Right)
+    _key(qapp, rv, Qt.Key.Key_X)  # typed after "d"
+    assert wait_until(qapp, lambda: "dXef" in rv.screen_text() or "dxef" in rv.screen_text(), 5)
+    _key(qapp, rv, Qt.Key.Key_O, Qt.KeyboardModifier.ControlModifier)  # write out
+    _key(qapp, rv, Qt.Key.Key_Return)
+    _key(qapp, rv, Qt.Key.Key_X, Qt.KeyboardModifier.ControlModifier)  # exit
+    assert wait_until(qapp, lambda: not window._busy, 5)
+    assert f.read_text().lower() == "abc\ndxef\n"
