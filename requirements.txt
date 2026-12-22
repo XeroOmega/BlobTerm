@@ -1,0 +1,2 @@
+PySide6-Essentials>=6.6
+pyte>=0.8.2

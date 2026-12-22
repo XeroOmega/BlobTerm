@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=BlobTerm
+GenericName=Terminal
+Comment=Terminal that treats commands and output as blobs – built for pasting AI-generated scripts
+Exec=blobterm
+Icon=blobterm
+Terminal=false
+Categories=System;TerminalEmulator;
+Keywords=terminal;shell;console;ai;
+StartupWMClass=blobterm
