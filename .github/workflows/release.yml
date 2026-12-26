@@ -30,7 +30,7 @@ jobs:
           rustup toolchain install 1.95.0 --profile minimal
           rustup default 1.95.0
 
-      - name: Tests (no sandbox: the runner has no unprivileged user namespaces for bwrap)
+      - name: "Tests (no sandbox: the runner has no unprivileged user namespaces for bwrap)"
         run: cargo test --locked -p blobterm-core -p blobterm-bridge -p blobterm-mcp
 
       - name: AppImage + browser extensions
