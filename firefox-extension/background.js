@@ -3,7 +3,7 @@
 // Talks to BlobTerm's localhost bridge (src/blobterm/ipc_server.py).
 //
 // Every request is authenticated with the pairing code shown by BlobTerm's
-// "🦊 Pair Firefox" button.  The code itself is never sent:
+// "🔗 Pair browser" button.  The code itself is never sent:
 //   1. GET /health?challenge=<random>  -> BlobTerm must answer with
 //      HMAC(code, "blobterm-server:" + challenge), proving it is the real,
 //      paired BlobTerm (not another program squatting on the port);
@@ -60,7 +60,7 @@ async function sendToBlobTerm(code, action) {
   const token = await getToken();
   if (!token) {
     browser.runtime.openOptionsPage();
-    return { ok: false, error: "Not paired – paste the code from BlobTerm's 🦊 Pair Firefox button" };
+    return { ok: false, error: "Not paired – paste the code from BlobTerm's 🔗 Pair browser button" };
   }
   const problem = await verifyBlobTerm(token);
   if (problem) return { ok: false, error: problem };

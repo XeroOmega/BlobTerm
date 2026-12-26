@@ -91,7 +91,8 @@ From the Python version and review passes 2–6:
 - Blob feed: input and output cards (cwd, time, exit badge, duration), ANSI colours, `\r` progress lines, copy/save/collapse, re-run and edit for your own cards.
 - Raw full-screen view for vim/htop/less, with an alacritty_terminal grid.
 - Input box: multi-line, Shift+Enter, history (Up/Down, persistent), 📋 Paste, stdin while a command runs, Ctrl+C/D/Z/L/B.
-- Firefox bridge plus pairing dialog; the extension stays unchanged.
+- Firefox bridge plus pairing dialog; the Firefox extension stays protocol-compatible.
+- NEW (user request): a Chrome/Chromium extension (`chrome-extension/`, MV3 service worker) with the same features and the same signed protocol.
 - AI: mode bar with auto-switch, AI header (network toggle, interrupt, end), AI history dialog, work-dir approval dialog ("always allow").
 - Colours: defaults are Midnight violet/amber. In v2 the COSMIC theme is the base: blob accents stay user-configurable, and the window follows the system theme.
 - Output memory cap: 8 MB per block, with the first 1 MB kept.
