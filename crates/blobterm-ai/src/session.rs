@@ -696,6 +696,11 @@ impl Session {
         if path.is_empty() || path.contains('\0') {
             return Err("invalid path".into());
         }
+        // shown in the user's feed: no control or bidi characters that could fake text there
+        let hidden = |c: char| c.is_control() || matches!(c, '\u{200E}' | '\u{200F}' | '\u{061C}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}');
+        if path.chars().any(hidden) {
+            return Err("the path contains control or bidi characters; use a plain file name".into());
+        }
         let p = Path::new(path);
         let full = if p.is_absolute() { p.to_path_buf() } else { self.workdir.join(p) };
         let mut parts: Vec<&std::ffi::OsStr> = Vec::new();

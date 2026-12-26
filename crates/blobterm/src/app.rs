@@ -372,7 +372,7 @@ fn body_spans<'a>(r: &'a Rendered, c: &Colors) -> Vec<Span<'a, (), Font>> {
     let mut out: Vec<Span<'a, (), Font>> = Vec::new();
     if r.hidden_lines > 0 {
         out.push(
-            span(format!("… {} earlier lines not shown – 📋 Copy / 💾 Save have all of it\n", thousands(r.hidden_lines)))
+            span(format!("… {} earlier {} not shown – 📋 Copy / 💾 Save have all of it\n", thousands(r.hidden_lines), if r.hidden_lines == 1 { "line" } else { "lines" }))
                 .color(muted)
                 .font(Font { style: iced::font::Style::Italic, ..mono() }),
         );
@@ -870,10 +870,11 @@ impl App {
         let sp = cosmic::theme::spacing();
         match d {
             Dialog::RunConfirm { code } => {
-                let lines = code.split('\n').count();
+                let lines = code.lines().count().max(1);
                 let mut col = widget::column::with_capacity(5).spacing(sp.space_xs);
                 col = col.push(widget::text(format!(
-                    "A web page asked BlobTerm to run this ({lines} lines, {} chars) in:\n{}",
+                    "A web page asked BlobTerm to run this ({}, {} chars) in:\n{}",
+                    plural(lines, "line"),
                     thousands(code.chars().count()),
                     self.user.cwd
                 )));
@@ -979,8 +980,9 @@ impl App {
                 let body = widget::column::with_capacity(3)
                     .spacing(sp.space_s)
                     .push(widget::text(format!(
-                        "Save {} chars ({lines} lines) to a file in\n{}:",
+                        "Save {} chars ({}) to a file in\n{}:",
                         thousands(text.chars().count()),
+                        plural(lines, "line"),
                         self.user.cwd
                     )))
                     .push(
@@ -1163,7 +1165,9 @@ impl App {
             let b = if self.mode.as_ref() == Some(sid) { widget::button::suggested(label) } else { widget::button::standard(label) };
             row = row.push(b.on_press(Message::ShowAi(sid.clone())));
         }
-        if self.ai_order.is_empty() {
+        if self._bridge.is_none() {
+            row = row.push(widget::container(colored(format!("⚠ {}", self.bridge_status), rgb(c.get("warn")))).width(Length::Shrink));
+        } else if self.ai_order.is_empty() {
             row = row.push(colored("No AI connected – see README “AI agents (OpenCode)”", rgb(c.get("muted"))));
         }
         row = row.push(widget::space::horizontal());
@@ -1229,7 +1233,7 @@ impl App {
         }
         top = top.push(widget::space::horizontal());
         if lines > 1 || n > 200 {
-            top = top.push(colored(format!("{lines} lines · {} chars", thousands(n)), muted).size(12));
+            top = top.push(colored(format!("{} · {} chars", plural(lines, "line"), thousands(n)), muted).size(12));
         }
         let cur = self.input.cursor().position.line;
         let (first, last) = (cur == 0, cur + 1 >= lines);
@@ -1299,7 +1303,7 @@ impl App {
                     let first = e.cmd.lines().next().unwrap_or("");
                     let first: String = first.chars().take(300).collect();
                     let more = e.cmd.matches('\n').count();
-                    let more = if more > 0 { format!("  (+{more} lines)") } else { String::new() };
+                    let more = if more > 0 { format!("  (+{})", plural(more, "line")) } else { String::new() };
                     let extra = |k: &str| e.extra.iter().find(|(x, _)| x == k).map(|(_, v)| v.clone());
                     let workdir = extra("workdir").unwrap_or_else(|| e.cwd.clone());
                     let client = extra("client").unwrap_or_default();
@@ -1426,7 +1430,15 @@ impl cosmic::Application for App {
                 let s = format!("Bridge listening on 127.0.0.1:{}", b.port());
                 (Some(b), s)
             }
-            Err(e) => (None, format!("Bridge is OFF: port {port}: {e}")),
+            Err(e) => {
+                let e = e.to_string();
+                let why = if e.to_ascii_lowercase().contains("in use") {
+                    format!("port {port} is in use (another BlobTerm window gets the AI and browser requests)")
+                } else {
+                    format!("port {port}: {e}")
+                };
+                (None, format!("Bridge is OFF: {why}"))
+            }
         };
         let hist_pos = hist.len();
         let mut app = App {
@@ -1945,4 +1957,9 @@ pub fn install_signal_handlers() {
         // SAFETY: the handler only stores to an atomic (async-signal-safe).
         unsafe { libc::signal(sig, on_signal as *const () as libc::sighandler_t) };
     }
+}
+
+/// "1 line", "2 lines"
+fn plural(n: usize, word: &str) -> String {
+    if n == 1 { format!("1 {word}") } else { format!("{} {word}s", thousands(n)) }
 }

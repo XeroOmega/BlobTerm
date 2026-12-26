@@ -138,12 +138,20 @@ fn main() {
     let cwd = cwd
         .or_else(|| std::env::var("BLOBTERM_CWD").ok().filter(|s| !s.is_empty()))
         .map(|c| match c.strip_prefix("~") {
-            Some(rest) => format!("{}{rest}", blobterm_core::history::home_dir().display()),
-            None => c,
+            Some(rest) if rest.is_empty() || rest.starts_with('/') => format!("{}{rest}", blobterm_core::history::home_dir().display()),
+            _ => c,
         })
         .or_else(|| std::env::current_dir().ok().map(|d| d.to_string_lossy().into_owned()))
         .unwrap_or_else(|| blobterm_core::history::home_dir().to_string_lossy().into_owned());
-    let cwd = std::fs::canonicalize(&cwd).map(|p| p.to_string_lossy().into_owned()).unwrap_or(cwd);
+    let home = || blobterm_core::history::home_dir().to_string_lossy().into_owned();
+    let cwd = match std::fs::canonicalize(&cwd) {
+        Ok(p) if p.is_dir() => p.to_string_lossy().into_owned(),
+        _ => {
+            // the shell would start in home anyway: say so, and show the same folder everywhere
+            eprintln!("blobterm: {cwd} isn't a folder; starting in your home folder");
+            home()
+        }
+    };
     check_xkb_pair();
     app::install_signal_handlers();
     if let Err(e) = cosmic::app::run::<app::App>(app::settings(), app::Flags { shell, cwd }) {
