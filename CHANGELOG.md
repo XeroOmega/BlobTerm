@@ -123,6 +123,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   verified before it runs.
 - **AppImage environment:** the AppImage's bundled-library paths
   (`LD_LIBRARY_PATH` and similar) no longer leak into your shell.
+- **No inherited file descriptors:** the AI's shell (and your own) no longer
+  inherits open files of the GUI, such as GPU buffers or the AppImage's mount
+  folder.
+- **Locks are never dropped within a session:** an AI that makes the next
+  check skip or stop early (a `CACHEDIR.TAG` or `pyvenv.cfg` next to a nested
+  repo, or 200,000 files) and then restarts its shell keeps every earlier lock.
+  Dependency folders are now skipped by name only.
+- **Host-side git config:** `core.hooksPath` from global/system config and
+  includes, `include.path` files and `gitdir:` targets inside the work dir are
+  locked; a missing hooks folder gets an empty placeholder.
+- **Hard links:** a file to be locked that has a second name is refused.
+- **System tools by fixed path:** `bwrap`, `pasta`, `nft`, `ip` and `git` come
+  from root-owned system folders, never from `$PATH`; folders on your `PATH`
+  inside home (and `~/bin`) can't be work dirs.
+- `.claude/` and `.mcp.json` always get a placeholder lock; seccomp blocks
+  `AF_VSOCK` (WSL2's way to Windows).
+- **Bridge:** replies to the AI's requests are signed, so a program that took
+  over the port can't feed it fake results; requests are refused from their
+  headers before the body is read, must arrive within 20 s in total, and huge
+  reply lengths are rejected.
+- **Labels** that only look like "you" (fullwidth, Cyrillic look-alikes, hidden
+  characters, spacing) are replaced.
 
 ### Fixed
 - **X11:** a mismatched libxkbcommon / libxkbcommon-x11 pair (for example a

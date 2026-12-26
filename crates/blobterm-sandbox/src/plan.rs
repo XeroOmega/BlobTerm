@@ -65,6 +65,23 @@ fn depth(rel: &str) -> usize {
     rel.matches('/').count()
 }
 
+/// A file of this guard that has more than one name: the file itself, or a git
+/// folder's config and hooks (what git runs code from).
+fn extra_link(path: &Path, m: &fs::Metadata) -> Option<PathBuf> {
+    if m.is_file() {
+        return (m.nlink() > 1).then(|| path.to_path_buf());
+    }
+    if !m.is_dir() || path.file_name().is_none_or(|n| n != ".git") {
+        return None;
+    }
+    let linked = |p: &Path| fs::symlink_metadata(p).is_ok_and(|m| m.is_file() && m.nlink() > 1);
+    let config = path.join("config");
+    if linked(&config) {
+        return Some(config);
+    }
+    fs::read_dir(path.join("hooks")).ok()?.flatten().map(|e| e.path()).take(1000).find(|p| linked(p))
+}
+
 pub fn valid_rel(rel: &str) -> bool {
     !rel.is_empty() && !rel.starts_with('/') && rel.split('/').all(|c| !c.is_empty() && c != "." && c != "..")
 }
@@ -95,6 +112,15 @@ impl Plan {
                     Ok(()) // a link isn't followed by the scan; see README (new markers)
                 }
                 Ok(m) => {
+                    // A read-only mount covers the name, not the file: another hard link
+                    // (made while it wasn't guarded) would still write to it (review 8, M-4).
+                    if let Some(p) = extra_link(&workdir.join(rel), &m) {
+                        return Err(PlanError(format!(
+                            "{} has another hard link elsewhere, so BlobTerm can't make it read-only – \
+                             replace it with a copy (cp --remove-destination) and start again",
+                            p.display()
+                        )));
+                    }
                     targets.push(Guard { kind: GuardKind::Ro, rel: rel.into(), dev: m.dev(), ino: m.ino(), required });
                     Ok(())
                 }
@@ -110,9 +136,6 @@ impl Plan {
         }
         for name in scan::protected_if_present() {
             add(name, false, &mut targets)?;
-        }
-        for rel in scan::hooks_path_dirs(workdir, home) {
-            add(&rel, false, &mut targets)?;
         }
         for rel in extra {
             add(rel, false, &mut targets)?;
@@ -213,5 +236,24 @@ mod tests {
         fs::remove_dir(w.join(".opencode")).unwrap();
         std::os::unix::fs::symlink("/tmp", w.join(".opencode")).unwrap();
         assert!(Plan::build(&w, &w, &BTreeSet::new()).is_err());
+    }
+
+    #[test]
+    fn hard_linked_guards_are_refused() {
+        // review 8, M-4: another name for a guarded file would stay writable
+        let t = tempfile::tempdir().unwrap();
+        let w = t.path().canonicalize().unwrap();
+        crate::scan::ensure_placeholders(&w).unwrap();
+        let none = BTreeSet::new();
+        fs::write(w.join("AGENTS.md"), "rules").unwrap();
+        assert!(Plan::build(&w, &w, &none).is_ok());
+        fs::hard_link(w.join("AGENTS.md"), w.join("notes.txt")).unwrap();
+        assert!(Plan::build(&w, &w, &none).unwrap_err().0.contains("hard link"));
+        fs::remove_file(w.join("notes.txt")).unwrap();
+        fs::create_dir_all(w.join("sub/.git/hooks")).unwrap();
+        fs::write(w.join("sub/.git/hooks/pre-commit"), "#!/bin/sh").unwrap();
+        fs::hard_link(w.join("sub/.git/hooks/pre-commit"), w.join("hook-link")).unwrap();
+        let nested: BTreeSet<String> = ["sub/.git".to_string()].into();
+        assert!(Plan::build(&w, &w, &nested).unwrap_err().0.contains("pre-commit"));
     }
 }

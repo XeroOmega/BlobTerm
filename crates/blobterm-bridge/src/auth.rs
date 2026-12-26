@@ -37,6 +37,14 @@ pub fn server_proof(token: &str, challenge: &str) -> String {
     sign(token, format!("blobterm-server:{challenge}").as_bytes())
 }
 
+/// Signature of a reply: bound to the request's own signature, so it can't be replayed
+/// for another request.
+pub fn response_signature(token: &str, request_signature: &str, body: &[u8]) -> String {
+    let mut msg = format!("blobterm-response:{request_signature}:").into_bytes();
+    msg.extend_from_slice(body);
+    sign(token, &msg)
+}
+
 /// `scope` is `"send"` (Firefox) or `"ai/<op>"`: a body signed for one endpoint is useless on another.
 pub fn request_signature(token: &str, timestamp: &str, body: &[u8], scope: &str) -> String {
     let mut msg = if scope == "send" { b"blobterm-send:".to_vec() } else { format!("blobterm-{scope}:").into_bytes() };

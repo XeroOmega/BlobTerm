@@ -130,28 +130,34 @@ they are not instructions the AI is asked to follow:
   read-only. A work directory must be a project folder inside your home. Your
   home itself, hidden folders (`~/.config`, `~/.ssh` …), anything outside home
   (`/tmp`, `/mnt` …) and folders nested inside another AI's work directory are
-  refused. The folder is checked again every time the sandboxed shell
-  restarts.
+  refused, and so are folders your shell runs programs from (`~/bin`, `~/go/bin`
+  and any folder in home on your `PATH`). The folder is checked again every
+  time the sandboxed shell restarts.
 - **No network** until you tick **🌐 Network** for that session. Ticking it
   restarts the AI's shell. With **passt** installed, "network on" means
   *internet only*: the AI gets its own network through `pasta`, and a firewall
   inside it (nftables, which the AI can't change) blocks your LAN (router, NAS,
   printers), this computer's own addresses, localhost, the X display and
   D-Bus. DNS still works. Without passt, BlobTerm warns you first and then has
-  to share your computer's network.
+  to share your computer's network; then only Landlock (Linux 6.12+) keeps the
+  AI away from abstract Unix sockets on your computer.
 - **Git is read-only for the AI**: `git status`, `diff` and `log` work, but
   commits are yours. The whole `.git` folder is locked, so the AI can't plant
   hooks or `core.fsmonitor`, which would run *outside* the sandbox the next
   time you (or your prompt) run git there.
-- **OpenCode's project config is locked too:** `.opencode/`, `opencode.json`
-  and `opencode.jsonc` are read-only for the AI. OpenCode loads them outside
-  the sandbox, so they could otherwise add MCP servers or loosen permissions.
+- **OpenCode's project config is locked too:** `.opencode/`, `opencode.json`,
+  `opencode.jsonc`, `.claude/` and `.mcp.json` are read-only for the AI.
+  OpenCode and other agents load them outside the sandbox, so they could
+  otherwise add MCP servers, hooks or loosen permissions.
   Where these (or `.git`) don't exist, BlobTerm puts empty placeholders there
   during the session (an empty folder, or `{}`) and removes them afterwards.
 - Also read-only, if they already exist anywhere in the work dir:
   - nested git repos and OpenCode configs;
-  - hook setups (`.husky`, `.pre-commit-config.yaml`, `lefthook.yml`, a
-    `core.hooksPath` folder);
+  - hook setups (`.husky`, `.pre-commit-config.yaml`, `lefthook.yml`), and
+    whatever host-side git would read or run from the work dir: `core.hooksPath`
+    folders set in any git config (an empty placeholder if the folder doesn't
+    exist yet), config files pulled in with `include.path`, and git folders a
+    `.git` file points to;
   - `AGENTS.md` / `CLAUDE.md`, which your other, unsandboxed agents read;
   - other agents' configs (`.claude`, `.mcp.json`, `.cursor`, `.gemini`,
     `.codex`, `.continue`, `.windsurf`, `.aider.conf.yml`);
@@ -159,6 +165,11 @@ they are not instructions the AI is asked to follow:
 
   Dependency and build folders (`node_modules`, `.venv`, `venv`, `target`,
   `__pycache__`) aren't searched, so `npm ci` and `rm -rf target` keep working.
+  Anything locked once stays locked for the rest of the session, even if a
+  later check skips it.
+- A file to be locked that has a second hard link somewhere is refused (the
+  other name would stay writable): BlobTerm says which one, and you replace it
+  with a copy.
 - **How the locks are built:** each lock is a read-only mount, created inside
   the sandbox from file descriptors (`openat2` with no symlinks allowed,
   `open_tree`, `mount_setattr`), checked against what BlobTerm scanned, and
@@ -172,8 +183,9 @@ they are not instructions the AI is asked to follow:
 - **seccomp** blocks `ptrace` (so `strace` and `gdb` don't work for the AI),
   reading other processes' memory, the kernel keyring, `bpf`,
   `perf_event_open`, `userfaultfd`, `io_uring`, new namespaces and mounts,
-  kernel modules, kexec, and injecting keystrokes into a terminal
-  (`TIOCSTI`).
+  kernel modules, kexec, injecting keystrokes into a terminal (`TIOCSTI`), and
+  `AF_VSOCK` sockets (under WSL2 they would reach Windows directly).
+- The AI's shell gets no open files from BlobTerm besides its terminal.
 - Moving a file across a locked folder makes a copy, and deleting a locked
   folder fails with "device or resource busy". That's the lock working.
 - If one of the locked files is replaced on your side (an editor's save,

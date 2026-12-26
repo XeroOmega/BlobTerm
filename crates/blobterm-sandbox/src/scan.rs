@@ -11,8 +11,15 @@ use regex::Regex;
 
 /// Root entries host programs run code from: always read-only for the AI.
 /// Value: placeholder created when missing (`None` = directory, else file content).
-pub const PROTECTED_NAMES: [(&str, Option<&str>); 4] =
-    [(".git", None), (".opencode", None), ("opencode.json", Some("{}\n")), ("opencode.jsonc", Some("{}\n"))];
+/// `.claude` (hooks in its settings) and `.mcp.json` start agents' code too (review 8, L-1).
+pub const PROTECTED_NAMES: [(&str, Option<&str>); 6] = [
+    (".git", None),
+    (".opencode", None),
+    ("opencode.json", Some("{}\n")),
+    ("opencode.jsonc", Some("{}\n")),
+    (".claude", None),
+    (".mcp.json", Some("{}\n")),
+];
 
 const AGENT_CONFIGS: [&str; 8] =
     [".claude", ".mcp.json", ".cursor", ".gemini", ".codex", ".continue", ".windsurf", ".aider.conf.yml"];
@@ -42,10 +49,13 @@ pub const MAX_SCAN_DEPTH: usize = 32;
 
 /// Dependency / build folders that are neither scanned nor pinned (review 6, M-3):
 /// pinning inside them breaks `rm -rf node_modules`, `npm ci` and venv rebuilds.
-fn skip_dir(name: &str, path: &Path) -> bool {
-    matches!(name, "node_modules" | "__pycache__" | ".tox" | ".nox" | ".mypy_cache" | ".pytest_cache")
-        || fs::symlink_metadata(path.join("CACHEDIR.TAG")).is_ok_and(|m| m.is_file()) // cargo target/, caches
-        || fs::symlink_metadata(path.join("pyvenv.cfg")).is_ok_and(|m| m.is_file()) // Python venvs
+/// By name only: a file inside a folder (CACHEDIR.TAG, pyvenv.cfg) is something the
+/// AI can create, and must not switch the scan off for that folder (review 8, H-1).
+fn skip_dir(name: &str) -> bool {
+    matches!(
+        name,
+        "node_modules" | "__pycache__" | ".tox" | ".nox" | ".mypy_cache" | ".pytest_cache" | "target" | ".venv" | "venv"
+    )
 }
 
 #[derive(Debug, Default, Clone)]
@@ -100,7 +110,7 @@ pub fn scan_markers(workdir: &Path) -> ScanResult {
                     continue; // don't walk repo internals
                 }
             }
-            if entry.file_type().is_ok_and(|t| t.is_dir()) && !skip_dir(&name, &path) {
+            if entry.file_type().is_ok_and(|t| t.is_dir()) && !skip_dir(&name) {
                 if depth < MAX_SCAN_DEPTH {
                     stack.push((path, depth + 1));
                 } else {
@@ -114,7 +124,8 @@ pub fn scan_markers(workdir: &Path) -> ScanResult {
 
 static HOOKSPATH: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?im)^\s*hookspath\s*=\s*(.+?)\s*$").unwrap());
 
-/// `core.hooksPath` dirs inside the work dir (husky etc.), relative, from a regular `.git/config`.
+/// `core.hooksPath` dirs inside the work dir (husky etc.), relative, from a regular
+/// `.git/config` – also ones that don't exist yet (they get a placeholder).
 pub fn hooks_path_dirs(workdir: &Path, home: &Path) -> Vec<String> {
     let cfg = workdir.join(".git/config");
     let Ok(f) = fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(&cfg) else {
@@ -134,14 +145,8 @@ pub fn hooks_path_dirs(workdir: &Path, home: &Path) -> Vec<String> {
             Some(rest) => home.join(rest),
             None => workdir.join(v),
         };
-        if let Ok(full) = p.canonicalize() {
-            if full.is_dir() {
-                if let Ok(rel) = full.strip_prefix(workdir) {
-                    if !rel.as_os_str().is_empty() {
-                        out.push(rel.to_string_lossy().into_owned());
-                    }
-                }
-            }
+        if let Some(rel) = crate::gitcfg::lexical_rel(workdir, &p) {
+            out.push(rel);
         }
     }
     out
@@ -220,12 +225,16 @@ mod tests {
         fs::write(w.join("venv/pyvenv.cfg"), "home = /usr").unwrap();
         fs::write(w.join("venv/lib/CLAUDE.md"), "x").unwrap();
         fs::write(w.join("a/.git/hooks/CLAUDE.md"), "inside .git: not walked").unwrap();
+        // review 8, H-1: files the AI can create don't switch the scan off for a folder
+        fs::create_dir_all(w.join("vendor/lib/.git")).unwrap();
+        fs::write(w.join("vendor/lib/CACHEDIR.TAG"), "Signature: 8a477f597d28d172789f06886806bc55").unwrap();
+        fs::write(w.join("vendor/lib/pyvenv.cfg"), "home = /usr").unwrap();
         std::os::unix::fs::symlink("/etc", w.join("etc-link")).unwrap();
         fs::set_permissions(w.join("locked"), fs::Permissions::from_mode(0o000)).unwrap();
         let r = scan_markers(w);
         fs::set_permissions(w.join("locked"), fs::Permissions::from_mode(0o755)).unwrap();
         let found: Vec<_> = r.found.iter().map(String::as_str).collect();
-        assert_eq!(found, ["a/.git", "b/c/AGENTS.md"]);
+        assert_eq!(found, ["a/.git", "b/c/AGENTS.md", "vendor/lib/.git"]);
         assert!(r.complete);
         if unsafe { libc::geteuid() } != 0 {
             assert_eq!(r.unreadable.iter().collect::<Vec<_>>(), ["locked"]);
@@ -237,7 +246,7 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         let w = t.path().canonicalize().unwrap();
         let made = ensure_placeholders(&w).unwrap();
-        assert_eq!(made.len(), 4);
+        assert_eq!(made.len(), 6);
         assert!(ensure_placeholders(&w).unwrap().is_empty());
         fs::create_dir_all(w.join(".husky/_")).unwrap();
         fs::write(w.join(".git/config"), "[core]\n\thooksPath = .husky/_\n\thookspath=\"/etc\"\n").unwrap();

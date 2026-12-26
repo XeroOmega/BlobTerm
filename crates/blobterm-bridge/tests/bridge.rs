@@ -141,7 +141,16 @@ fn bad_payloads_and_limits() {
     }
     let h = [("X-BlobTerm-Client", "t".to_string()), ("Content-Length", "99999999".to_string())];
     let mut s = TcpStream::connect(("127.0.0.1", b.port())).unwrap();
-    write!(s, "POST /send HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n{}: {}\r\n{}: {}\r\n\r\n", b.port(), h[0].0, h[0].1, h[1].0, h[1].1).unwrap();
+    write!(
+        s,
+        "POST /send HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nX-BlobTerm-Time: 1\r\nX-BlobTerm-Signature: 00\r\n{}: {}\r\n{}: {}\r\n\r\n",
+        b.port(),
+        h[0].0,
+        h[0].1,
+        h[1].0,
+        h[1].1
+    )
+    .unwrap();
     let mut out = String::new();
     s.read_to_string(&mut out).unwrap();
     assert!(out.starts_with("HTTP/1.1 413"), "{out}");
@@ -193,4 +202,53 @@ fn ai_roundtrip_through_client() {
     let wrong = Client::new(port, Some("cd".repeat(32)));
     assert!(wrong.verify_server().unwrap_err().0.contains("pairing check failed"));
     assert!(wrong.call("status", &p, Duration::from_secs(5)).unwrap_err().0.contains("401"));
+}
+
+/// Review 8, L-2: a program that grabbed the port can't hand the MCP side fake results,
+/// nor make it allocate a huge buffer.
+#[test]
+fn client_rejects_unsigned_and_oversized_replies() {
+    for reply in [
+        "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}".to_string(),
+        "HTTP/1.1 200 OK\r\nX-BlobTerm-Response: 00\r\nContent-Length: 2\r\n\r\n{}".to_string(),
+        format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{{}}", u64::MAX / 2),
+    ] {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let t = std::thread::spawn(move || {
+            let (mut s, _) = l.accept().unwrap();
+            let mut buf = [0u8; 8192];
+            let _ = s.read(&mut buf);
+            let _ = s.write_all(reply.as_bytes());
+        });
+        let c = Client::new(port, Some(token()));
+        let e = c.call("status", &serde_json::Map::new(), Duration::from_secs(5)).unwrap_err();
+        assert!(e.0.contains("not the user's BlobTerm") || e.0.contains("unreadable"), "{e}");
+        t.join().unwrap();
+    }
+}
+
+/// Review 8, L-3: a request that's refused by its head gets its answer without the
+/// body ever being read, and a trickling client is cut off.
+#[test]
+fn refused_before_body_and_request_deadline() {
+    let (b, _rx) = start();
+    let mut s = TcpStream::connect(("127.0.0.1", b.port())).unwrap();
+    // promises a 1 MB body, never sends it: still answered at once
+    write!(s, "POST /ai/run HTTP/1.1\r\nHost: evil.example\r\nX-BlobTerm-Client: t\r\nContent-Length: 1000000\r\n\r\n").unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+    let mut out = String::new();
+    let _ = s.read_to_string(&mut out);
+    assert!(out.starts_with("HTTP/1.1 403"), "{out}");
+    // one header byte per second: closed after the deadline (20 s), not kept forever
+    let mut s = TcpStream::connect(("127.0.0.1", b.port())).unwrap();
+    let start = std::time::Instant::now();
+    write!(s, "GET /health HTTP/1.1\r\nX-Slow: ").unwrap();
+    let closed = loop {
+        std::thread::sleep(Duration::from_millis(1000));
+        if s.write_all(b"a").is_err() || start.elapsed() > Duration::from_secs(40) {
+            break start.elapsed();
+        }
+    };
+    assert!(closed < Duration::from_secs(30), "slow client kept for {closed:?}");
 }

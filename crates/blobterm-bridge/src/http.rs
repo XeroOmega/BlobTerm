@@ -2,6 +2,26 @@
 
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
+use std::time::{Duration, Instant};
+
+/// A socket reader with one deadline for the whole request: a client sending a byte
+/// every few seconds can't hold a connection for long (review 8, L-3).
+struct Deadline<'a> {
+    s: &'a TcpStream,
+    until: Instant,
+}
+
+impl Read for Deadline<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let left = self.until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        self.s.set_read_timeout(Some(left.max(Duration::from_millis(1))))?;
+        let mut s = self.s;
+        s.read(buf)
+    }
+}
 
 pub const MAX_HEAD: usize = 16 * 1024;
 
@@ -32,12 +52,21 @@ impl Request {
 pub enum ReadError {
     /// Answer with this status and message, then close.
     Reply(u16, &'static str),
+    /// Answer with this status and (owned) message, then close.
+    Refused(u16, String),
     Io,
 }
 
-/// Read one request; the body only if `Content-Length` is within `max_body`.
-pub fn read_request(stream: &TcpStream, max_body: usize) -> Result<Request, ReadError> {
-    let mut r = BufReader::new(stream.take((MAX_HEAD + max_body + 1) as u64));
+/// Read one request within `limit`; the body only if `Content-Length` is within
+/// `max_body` and `check` (run on the head alone) has no objection.
+pub fn read_request(
+    stream: &TcpStream,
+    max_body: usize,
+    limit: Duration,
+    check: impl FnOnce(&Request) -> Option<ReadError>,
+) -> Result<Request, ReadError> {
+    let src = Deadline { s: stream, until: Instant::now() + limit };
+    let mut r = BufReader::new(src.take((MAX_HEAD + max_body + 1) as u64));
     let mut head_len = 0usize;
     let mut line = String::new();
     let mut read_line = |line: &mut String, head_len: &mut usize| -> Result<(), ReadError> {
@@ -78,6 +107,9 @@ pub fn read_request(stream: &TcpStream, max_body: usize) -> Result<Request, Read
     if req.header("Transfer-Encoding").is_some() {
         return Err(ReadError::Reply(411, "chunked bodies are not supported"));
     }
+    if let Some(e) = check(&req) {
+        return Err(e);
+    }
     if req.method == "POST" {
         let len: i64 = match req.header("Content-Length").map(|v| v.parse::<i64>()) {
             Some(Ok(n)) => n,
@@ -94,6 +126,14 @@ pub fn read_request(stream: &TcpStream, max_body: usize) -> Result<Request, Read
         req.body = body;
     }
     Ok(req)
+}
+
+/// Close after an early answer: unread request bytes would make the kernel reset the
+/// connection and the client could lose the answer. Drain a little (bounded), then close.
+pub fn close_gently(stream: &TcpStream) {
+    let _ = stream.shutdown(std::net::Shutdown::Write);
+    let mut d = Deadline { s: stream, until: Instant::now() + Duration::from_secs(2) };
+    let _ = io::copy(&mut d.by_ref().take(1 << 20), &mut io::sink());
 }
 
 fn reason(status: u16) -> &'static str {

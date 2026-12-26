@@ -37,6 +37,13 @@ pub fn protected_dirs() -> Vec<PathBuf> {
     if let Some(rt) = std::env::var_os("XDG_RUNTIME_DIR").filter(|v| !v.is_empty()) {
         dirs.push(rt.into());
     }
+    // Folders your shell runs programs from: a `git` or `ls` the AI drops there would
+    // run outside the sandbox (review 8, M-1). Hidden ones (~/.local/bin, ~/.cargo/bin)
+    // are refused anyway; these are the visible ones, plus PATH as BlobTerm sees it.
+    if let Some(path) = std::env::var_os("PATH") {
+        dirs.extend(std::env::split_paths(&path).filter(|p| p.starts_with(&home) && p != &home));
+    }
+    dirs.extend([home.join("bin"), home.join("go/bin")]);
     // The program OpenCode starts as the MCP server must not be editable by the AI.
     if let Some(a) = std::env::var_os("APPIMAGE").filter(|v| !v.is_empty()) {
         dirs.push(a.into());
@@ -134,5 +141,20 @@ mod tests {
             assert!(ok(home.join(bad).to_str().unwrap()).is_err(), "{bad}");
         }
         assert!(overlaps(Path::new("/a/b"), Path::new("/a")) && !overlaps(Path::new("/a/bc"), Path::new("/a/b")));
+    }
+
+    #[test]
+    fn program_folders_are_protected() {
+        // review 8, M-1: ~/bin and visible PATH folders in home can't be work dirs
+        let p = protected_dirs();
+        let h = home();
+        assert!(p.iter().any(|d| d.ends_with("bin") && d.starts_with(h.canonicalize().unwrap_or(h.clone()))) || !h.is_dir());
+        let t = tempfile::tempdir().unwrap();
+        let home = t.path().canonicalize().unwrap();
+        std::fs::create_dir_all(home.join("bin")).unwrap();
+        std::fs::create_dir_all(home.join("tools/bin")).unwrap();
+        let prot = vec![home.join("bin"), home.join("tools/bin")];
+        assert!(validate_workdir(home.join("bin").to_str().unwrap(), &home, &prot).is_err());
+        assert!(validate_workdir(home.join("tools").to_str().unwrap(), &home, &prot).is_err(), "contains a PATH folder");
     }
 }

@@ -122,6 +122,8 @@ pub struct Session {
     identity_restarts: Vec<Instant>,
     markers_seen: BTreeSet<String>,
     scan_incomplete_warned: bool,
+    /// Every path guarded in any start of this session: guarded on every restart too.
+    guarded: BTreeSet<String>,
     identity: BTreeMap<String, (u64, u64)>,
     plan: Option<Plan>,
     pty: Option<Pty>,
@@ -169,6 +171,7 @@ impl Session {
             identity_restarts: Vec::new(),
             markers_seen: seen,
             scan_incomplete_warned: false,
+            guarded: BTreeSet::new(),
             identity: BTreeMap::new(),
             plan: None,
             pty: None,
@@ -219,12 +222,15 @@ impl Session {
             allow_host_network: self.allow_host_network,
             extra_ro: vec![staging],
             hostname: "blobterm-ai".into(),
+            keep: self.guarded.clone(),
         };
         let prepared = match launch::prepare(&self.workdir, &sh.home, &shell.init_dir, &shell.argv, &opts) {
             Ok(p) => p,
             Err(e) => return self.fail(&e, sh),
         };
         self.identity = scan::protected_identity(&self.workdir);
+        self.guarded.extend(prepared.plan.read_only().map(|g| g.rel.clone()));
+        sh.placeholders.add(&self.workdir, prepared.placeholders);
         self.plan = Some(prepared.plan);
         self.generation += 1;
         let (tx, sid, generation) = (sh.wake_tx.clone(), self.sid.clone(), self.generation);
@@ -460,7 +466,7 @@ impl Session {
         if !complete && !self.scan_incomplete_warned {
             self.scan_incomplete_warned = true;
             sh.notices.push(Notice::Warning(self.sid.clone(), format!(
-                "⚠ {} is too big/deep for BlobTerm to check completely for git repos or config the AI creates.",
+                "⚠ {} is too big/deep for BlobTerm to check completely for git repos or config the AI creates. Everything protected so far stays protected.",
                 self.workdir.display()
             )));
         }

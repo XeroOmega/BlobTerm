@@ -29,11 +29,44 @@ pub const MAX_PENDING_APPROVALS: usize = 3;
 pub const MAX_WAITERS_PER_KEY: usize = 8;
 pub const RESERVED_LABELS: [&str; 4] = ["you", "user", "me", ""];
 
+/// Invisible format characters (zero-width, bidi, tags, variation selectors…).
+fn invisible(c: char) -> bool {
+    matches!(c as u32,
+        0x00ad | 0x034f | 0x061c | 0x115f | 0x1160 | 0x17b4 | 0x17b5 | 0x180b..=0x180f | 0x200b..=0x200f
+        | 0x202a..=0x202e | 0x2060..=0x206f | 0x3164 | 0xfe00..=0xfe0f | 0xfeff | 0xffa0 | 0xfff0..=0xfffb
+        | 0x1d173..=0x1d17a | 0xe0000..=0xe0fff)
+}
+
+/// What a label looks like, for comparing with the reserved ones: letters and digits
+/// only, lower case, fullwidth and common Cyrillic/Greek look-alikes folded, accents
+/// dropped – so "Ｙｏｕ", "Yоu" (Cyrillic о) or "y o u" all read as "you" (review 8, L-5).
+fn skeleton(text: &str) -> String {
+    text.chars()
+        .filter(|c| !matches!(*c as u32, 0x0300..=0x036f | 0x1ab0..=0x1aff | 0x20d0..=0x20ff))
+        .map(|c| match c as u32 {
+            0xff01..=0xff5e => char::from_u32(c as u32 - 0xfee0).unwrap_or(c),
+            _ => match c {
+                'у' | 'У' | 'ү' | 'Ү' | 'γ' | 'ʏ' | 'ý' | 'ÿ' => 'y',
+                'о' | 'О' | 'ο' | 'Ο' | 'օ' | 'ᴏ' | '0' => 'o',
+                'υ' | 'ս' | 'ᴜ' | 'ü' | 'ú' | 'ù' | 'û' | 'µ' | 'μ' => 'u',
+                'ѕ' | 'Ѕ' | 'ꜱ' => 's',
+                'е' | 'Е' | 'ε' | 'Ε' | 'ҽ' | 'ᴇ' => 'e',
+                'г' | 'ʀ' | 'ᴦ' => 'r',
+                'м' | 'М' | 'Μ' | 'ᴍ' => 'm',
+                'Υ' => 'y',
+                _ => c,
+            },
+        })
+        .flat_map(char::to_lowercase)
+        .filter(|c| c.is_alphanumeric())
+        .collect()
+}
+
 /// Printable, short, and never one that looks like *you*.
 pub fn clean_label(raw: &str, fallback: &str) -> String {
-    let text: String = raw.chars().filter(|c| !c.is_control() && !matches!(*c as u32, 0x200b..=0x200f | 0x202a..=0x202e | 0x2066..=0x2069 | 0xfeff)).collect();
+    let text: String = raw.chars().filter(|c| !c.is_control() && !invisible(*c)).collect();
     let text: String = text.trim().chars().take(60).collect();
-    let text = if RESERVED_LABELS.contains(&text.to_lowercase().as_str()) { fallback.to_string() } else { text };
+    let text = if RESERVED_LABELS.contains(&skeleton(&text).as_str()) { fallback.to_string() } else { text };
     if text.is_empty() { "AI".into() } else { text }
 }
 
@@ -77,6 +110,15 @@ impl Placeholders {
         e.1.insert(sid.into());
         e.0.extend(scan::ensure_placeholders(workdir)?);
         Ok(())
+    }
+
+    /// More placeholders for `workdir` (hook folders made by a sandbox start).
+    pub fn add(&mut self, workdir: &Path, created: Vec<PathBuf>) {
+        if let Some(e) = self.by_dir.get_mut(workdir) {
+            e.0.extend(created);
+        } else {
+            scan::remove_placeholders(&created);
+        }
     }
 
     pub fn release(&mut self, workdir: &Path, sid: &str) {
@@ -464,5 +506,11 @@ mod tests {
         assert_eq!(clean_label(" build · x\u{202e}\n ", "AI"), "build · x");
         assert_eq!(clean_label("", ""), "AI");
         assert_eq!(clean_label(&"a".repeat(100), "AI").len(), 60);
+        for fake in ["Ｙｏｕ", "Y\u{43e}u", "y o u", "YOU!", "Yo\u{301}u", "\u{2060}you\u{e0041}", "Me", "u\u{455}er", "[user]"] {
+            assert_eq!(clean_label(fake, "opencode"), "opencode", "{fake:?}");
+        }
+        for ok in ["Your helper", "build · claude", "youtube-bot", "Mel"] {
+            assert_eq!(clean_label(ok, "opencode"), ok);
+        }
     }
 }

@@ -51,11 +51,21 @@ pub struct Options {
     /// Further private host dirs to show read-only (e.g. the paste-guard staging dir).
     pub extra_ro: Vec<PathBuf>,
     pub hostname: String,
+    /// Paths (relative) guarded in an earlier start of the same session: guarded
+    /// again whatever this scan finds, so the AI can't shed a guard by making the
+    /// next scan skip or stop early (review 8, H-1/H-2).
+    pub keep: BTreeSet<String>,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Self { network: false, allow_host_network: false, extra_ro: Vec::new(), hostname: "blobterm-ai".into() }
+        Self {
+            network: false,
+            allow_host_network: false,
+            extra_ro: Vec::new(),
+            hostname: "blobterm-ai".into(),
+            keep: BTreeSet::new(),
+        }
     }
 }
 
@@ -64,6 +74,8 @@ pub struct Prepared {
     pub argv: Vec<OsString>,
     pub plan: Plan,
     pub scan: scan::ScanResult,
+    /// Hook-folder placeholders created for this start (remove when the work dir is released).
+    pub placeholders: Vec<PathBuf>,
 }
 
 fn write_private(path: &Path, data: &[u8], mode: u32) -> std::io::Result<()> {
@@ -86,11 +98,37 @@ pub fn prepare(
     let scan = scan::scan_markers(workdir);
     let mut extra: BTreeSet<String> = scan.found.clone();
     extra.extend(scan.unreadable.iter().cloned());
-    let plan = Plan::build(workdir, home, &extra).map_err(|e| e.0)?;
+    extra.extend(opts.keep.iter().cloned());
+    // what host-side git reads or runs from here (review 8, M-2)
+    let nested: Vec<String> =
+        scan.found.iter().filter_map(|r| r.strip_suffix("/.git")).map(str::to_string).collect();
+    let gp = crate::gitcfg::git_paths(workdir, home, &nested);
+    let placeholders = crate::gitcfg::ensure_hook_placeholders(workdir, &gp.hook_dirs);
+    extra.extend(gp.guard);
+    extra.extend(gp.hook_dirs);
+    match write_launch(workdir, home, init_dir, shell_argv, opts, &helper, &extra) {
+        Ok((argv, plan)) => Ok(Prepared { argv, plan, scan, placeholders }),
+        Err(e) => {
+            scan::remove_placeholders(&placeholders);
+            Err(e)
+        }
+    }
+}
+
+fn write_launch(
+    workdir: &Path,
+    home: &Path,
+    init_dir: &Path,
+    shell_argv: &[OsString],
+    opts: &Options,
+    helper: &Path,
+    extra: &BTreeSet<String>,
+) -> Result<(Vec<OsString>, Plan), String> {
+    let plan = Plan::build(workdir, home, extra).map_err(|e| e.0)?;
     let plan_path = init_dir.join("plan.json");
     let helper_copy = init_dir.join("sandbox-init");
     write_private(&plan_path, plan.to_json().as_bytes(), 0o400).map_err(|e| format!("plan: {e}"))?;
-    let bytes = fs::read(&helper).map_err(|e| format!("{}: {e}", helper.display()))?;
+    let bytes = fs::read(helper).map_err(|e| format!("{}: {e}", helper.display()))?;
     write_private(&helper_copy, &bytes, 0o500).map_err(|e| format!("helper: {e}"))?;
     let (mut resolv, mut firewall) = (None, None);
     if opts.network && net::isolated_network_available() {
@@ -118,5 +156,5 @@ pub fn prepare(
         firewall,
     };
     let argv = spec.wrap(shell_argv).map_err(|e| e.0)?;
-    Ok(Prepared { argv, plan, scan })
+    Ok((argv, plan))
 }

@@ -10,6 +10,24 @@ pub fn cvt(r: libc::c_long) -> io::Result<libc::c_long> {
     if r < 0 { Err(io::Error::last_os_error()) } else { Ok(r) }
 }
 
+/// Mark every fd >= `from` close-on-exec; true when all of them are marked.
+pub fn cloexec_from(from: libc::c_uint) -> bool {
+    const CLOSE_RANGE_CLOEXEC: libc::c_uint = 1 << 2;
+    // SAFETY: syscalls on fd numbers only.
+    unsafe {
+        if libc::syscall(libc::SYS_close_range, from, libc::c_uint::MAX, CLOSE_RANGE_CLOEXEC) == 0 {
+            return true;
+        }
+        // before Linux 5.11: every open fd is listed in /proc/self/fd
+        let Ok(rd) = std::fs::read_dir("/proc/self/fd") else { return false };
+        let fds: Vec<libc::c_int> = rd.flatten().filter_map(|e| e.file_name().to_str()?.parse().ok()).collect();
+        fds.into_iter().filter(|&fd| fd >= from as libc::c_int).all(|fd| {
+            let fl = libc::fcntl(fd, libc::F_GETFD);
+            fl < 0 /* the read_dir fd, closed by now */ || libc::fcntl(fd, libc::F_SETFD, fl | libc::FD_CLOEXEC) == 0
+        })
+    }
+}
+
 pub fn cstr(p: &Path) -> io::Result<CString> {
     CString::new(p.as_os_str().as_bytes()).map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "NUL in path"))
 }
@@ -118,7 +136,9 @@ pub fn write_file(path: &str, data: &str) -> io::Result<()> {
 }
 
 /// Switch into a fresh user namespace where we are `uid`/`gid` (mapped to the
-/// current ns root). Mounts made before become locked: they can't be undone.
+/// current ns root). The mount namespace stays owned by the outer user namespace,
+/// so nothing in here has the capability to unmount or remount anything; with the
+/// capability drop and seccomp (mount/unshare/setns denied) that stays so.
 pub fn enter_user_ns(uid: u32, gid: u32) -> io::Result<()> {
     cvt(unsafe { libc::unshare(libc::CLONE_NEWUSER) } as libc::c_long)?;
     write_file("/proc/self/setgroups", "deny")?;

@@ -148,6 +148,10 @@ pub fn main(args: Vec<OsString>) -> i32 {
     if std::env::set_current_dir(&plan.workdir).is_err() {
         return fail("can't enter the work dir");
     }
+    // Only stdin/out/err reach the AI's shell: no guard fds, nothing inherited through bwrap.
+    if !sys::cloexec_from(3) {
+        return fail("can't close inherited file descriptors");
+    }
     let err = std::process::Command::new(&args[3]).args(&args[4..]).exec();
     fail(&format!("can't run {}: {err}", args[3].to_string_lossy()))
 }

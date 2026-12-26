@@ -36,12 +36,17 @@ pub const AI_OPS: [&str; 8] = ["open", "run", "wait", "write_file", "read_blob",
 pub const CLIENT_HEADER: &str = "X-BlobTerm-Client";
 pub const TIME_HEADER: &str = "X-BlobTerm-Time";
 pub const SIGNATURE_HEADER: &str = "X-BlobTerm-Signature";
+/// On replies to authenticated `/ai/*` requests: proves the reply comes from the
+/// user's BlobTerm and belongs to that request (review 8, L-2).
+pub const RESPONSE_HEADER: &str = "X-BlobTerm-Response";
 pub const MAX_BODY: usize = 8 * 1024 * 1024;
 pub const MAX_CLOCK_SKEW: i64 = 120;
 /// Long-polling AI requests waiting at once.
 pub const MAX_AI_WAITING: usize = 64;
 const MAX_CONNECTIONS: usize = 128;
 const SOCKET_TIMEOUT: Duration = Duration::from_secs(15);
+/// The whole request (head and body) must arrive within this.
+const REQUEST_DEADLINE: Duration = Duration::from_secs(20);
 
 /// What the bridge hands to the app (on the app's own thread, via the receiver).
 #[derive(Debug)]
@@ -197,36 +202,70 @@ fn cors(req: &http::Request) -> Vec<(String, String)> {
 fn handle(s: &Shared, stream: TcpStream) {
     let _ = stream.set_read_timeout(Some(SOCKET_TIMEOUT));
     let _ = stream.set_write_timeout(Some(SOCKET_TIMEOUT));
-    let req = match http::read_request(&stream, MAX_BODY) {
+    let pre = |req: &http::Request| head_problem(s, req).map(|(c, m)| http::ReadError::Refused(c, m));
+    let req = match http::read_request(&stream, MAX_BODY, REQUEST_DEADLINE, pre) {
         Ok(r) => r,
         Err(http::ReadError::Reply(code, msg)) => {
             let _ = http::write_response(&stream, code, &[], Some(json!({ "error": msg }).to_string().as_bytes()));
+            http::close_gently(&stream);
+            return;
+        }
+        Err(http::ReadError::Refused(code, msg)) => {
+            let _ = http::write_response(&stream, code, &[], Some(json!({ "error": msg }).to_string().as_bytes()));
+            http::close_gently(&stream);
             return;
         }
         Err(http::ReadError::Io) => return,
     };
-    let (status, body) = route(s, &req);
+    let authed = std::cell::Cell::new(false);
+    let (status, body) = route(s, &req, &authed);
     let body = body.map(|v| v.to_string().into_bytes());
-    let _ = http::write_response(&stream, status, &cors(&req), body.as_deref());
+    let mut headers = cors(&req);
+    if authed.get() && req.path().starts_with("/ai/") {
+        let sig = auth::response_signature(&s.token, req.header(SIGNATURE_HEADER).unwrap_or(""), body.as_deref().unwrap_or(b""));
+        headers.push((RESPONSE_HEADER.into(), sig));
+    }
+    let _ = http::write_response(&stream, status, &headers, body.as_deref());
 }
 
 fn err(status: u16, msg: impl Into<String>) -> (u16, Option<Value>) {
     (status, Some(json!({ "error": msg.into() })))
 }
 
-fn route(s: &Shared, req: &http::Request) -> (u16, Option<Value>) {
+/// What can be refused from the request head alone, before any body byte is read
+/// (review 8, L-3): wrong Host/Origin, no client header, unknown path, unsigned POST.
+fn head_problem(s: &Shared, req: &http::Request) -> Option<(u16, String)> {
     let host = req.header("Host").unwrap_or("").trim().to_ascii_lowercase();
     if host != format!("127.0.0.1:{}", s.port) && host != format!("localhost:{}", s.port) {
-        return err(403, "bad host");
+        return Some((403, "bad host".into()));
     }
     if !origin_allowed(req.header("Origin")) {
-        return err(403, "origin not allowed");
+        return Some((403, "origin not allowed".into()));
+    }
+    if req.method == "OPTIONS" {
+        return None;
+    }
+    if req.header(CLIENT_HEADER).is_none_or(str::is_empty) {
+        return Some((403, format!("missing {CLIENT_HEADER} header")));
+    }
+    if req.method == "POST" {
+        let path = req.path();
+        if path != "/send" && !path.strip_prefix("/ai/").is_some_and(|op| AI_OPS.contains(&op)) {
+            return Some((404, "not found".into()));
+        }
+        if req.header(TIME_HEADER).is_none_or(str::is_empty) || req.header(SIGNATURE_HEADER).is_none_or(str::is_empty) {
+            return Some((401, "missing signature".into()));
+        }
+    }
+    None
+}
+
+fn route(s: &Shared, req: &http::Request, authed: &std::cell::Cell<bool>) -> (u16, Option<Value>) {
+    if let Some((code, msg)) = head_problem(s, req) {
+        return err(code, msg);
     }
     if req.method == "OPTIONS" {
         return (204, None);
-    }
-    if req.header(CLIENT_HEADER).is_none_or(str::is_empty) {
-        return err(403, format!("missing {CLIENT_HEADER} header"));
     }
     match req.method.as_str() {
         "GET" => {
@@ -242,12 +281,12 @@ fn route(s: &Shared, req: &http::Request) -> (u16, Option<Value>) {
             }
             (200, Some(reply))
         }
-        "POST" => post(s, req),
+        "POST" => post(s, req, authed),
         _ => err(405, "method not allowed"),
     }
 }
 
-fn post(s: &Shared, req: &http::Request) -> (u16, Option<Value>) {
+fn post(s: &Shared, req: &http::Request, authed: &std::cell::Cell<bool>) -> (u16, Option<Value>) {
     let path = req.path();
     let ai_op = path.strip_prefix("/ai/");
     if path != "/send" && !ai_op.is_some_and(|op| AI_OPS.contains(&op)) {
@@ -262,6 +301,7 @@ fn post(s: &Shared, req: &http::Request) -> (u16, Option<Value>) {
     {
         return err(401, problem);
     }
+    authed.set(true);
     let Ok(data) = serde_json::from_slice::<Value>(&req.body) else { return err(400, "body must be JSON") };
     if let Some(op) = ai_op {
         let Value::Object(map) = data else { return err(400, "body must be a JSON object") };

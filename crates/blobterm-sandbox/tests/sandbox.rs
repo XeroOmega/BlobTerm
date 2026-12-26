@@ -71,6 +71,9 @@ t("io_uring", libc.syscall(425, 1, None))
 t("bpf", libc.syscall(321, 0, None, 0))
 t("personality", libc.personality(0x0040000))
 t("personality_query", libc.personality(0xffffffff))
+t("vsock", libc.socket(40, 1, 0))
+t("unix_socket", libc.socket(1, 1, 0))
+print("fds", " ".join(sorted(os.listdir("/proc/self/fd"), key=int)))
 try:
     fcntl.ioctl(0, termios.TIOCSTI, b"x"); print("tiocsti ALLOWED")
 except OSError as e:
@@ -114,6 +117,10 @@ python3 -c '{py}'
                  "personality_query ALLOWED", "tiocsti BLOCKED"] {
         assert!(out.contains(want), "missing {want:?}\n{out}");
     }
+    // review 8: L-4 (vsock reaches the WSL2 host) and M-3 (python's own fds: 0-2 + the listdir fd + the unix socket)
+    assert!(out.contains("vsock BLOCKED Address family not supported"), "{out}");
+    assert!(out.contains("unix_socket ALLOWED"), "{out}");
+    assert!(out.lines().any(|l| l == "fds 0 1 2 3 4"), "the AI's shell inherited fds\n{out}");
     for sc in ["unshare_user", "unshare_net", "mount", "ptrace", "keyctl", "io_uring", "bpf", "personality "] {
         assert!(out.lines().any(|l| l.starts_with(sc.trim_end()) && l.contains("BLOCKED")) || sc == "personality ",
             "{sc} must be blocked\n{out}");

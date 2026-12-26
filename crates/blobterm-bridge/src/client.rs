@@ -59,7 +59,15 @@ impl Client {
         (self.host.as_str(), self.port).to_socket_addrs().ok().and_then(|mut a| a.next()).ok_or_else(not_running)
     }
 
-    fn request(&self, method: &str, target: &str, headers: &[(&str, String)], body: &[u8], timeout: Duration) -> Result<(u16, Vec<u8>), BridgeError> {
+    /// `(status, X-BlobTerm-Response header, body)`.
+    fn request(
+        &self,
+        method: &str,
+        target: &str,
+        headers: &[(&str, String)],
+        body: &[u8],
+        timeout: Duration,
+    ) -> Result<(u16, Option<String>, Vec<u8>), BridgeError> {
         let addr = self.addr()?;
         let mut s = TcpStream::connect_timeout(&addr, Duration::from_secs(5)).map_err(|_| not_running())?;
         let _ = s.set_read_timeout(Some(timeout));
@@ -70,11 +78,13 @@ impl Client {
         }
         head.push_str(&format!("Content-Length: {}\r\n\r\n", body.len()));
         s.write_all(head.as_bytes()).and_then(|_| s.write_all(body)).map_err(|_| not_running())?;
-        let mut r = BufReader::new(s.take(64 * 1024 * 1024));
+        const MAX_REPLY: usize = 64 * 1024 * 1024;
+        let mut r = BufReader::new(s.take(MAX_REPLY as u64 + 64 * 1024));
         let mut line = String::new();
         r.read_line(&mut line).map_err(|_| BridgeError("BlobTerm did not answer in time".into()))?;
         let status: u16 = line.split_whitespace().nth(1).and_then(|c| c.parse().ok()).ok_or_else(|| BridgeError("BlobTerm sent an unreadable reply".into()))?;
         let mut len = None;
+        let mut resp_sig = None;
         loop {
             line.clear();
             if r.read_line(&mut line).unwrap_or(0) == 0 {
@@ -87,11 +97,15 @@ impl Client {
             if let Some((k, v)) = l.split_once(':') {
                 if k.eq_ignore_ascii_case("content-length") {
                     len = v.trim().parse::<usize>().ok();
+                } else if k.eq_ignore_ascii_case(crate::RESPONSE_HEADER) {
+                    resp_sig = Some(v.trim().to_string());
                 }
             }
         }
         let mut body = Vec::new();
         match len {
+            // a stranger on the port must not make us allocate whatever it claims (review 8, L-2)
+            Some(n) if n > MAX_REPLY => return Err(BridgeError("BlobTerm sent an unreadable reply".into())),
             Some(n) => {
                 body.resize(n, 0);
                 r.read_exact(&mut body).map_err(|_| BridgeError("BlobTerm sent an unreadable reply".into()))?;
@@ -100,14 +114,14 @@ impl Client {
                 let _ = r.read_to_end(&mut body);
             }
         }
-        Ok((status, body))
+        Ok((status, resp_sig, body))
     }
 
     /// Make sure the program on the port is the user's BlobTerm (knows the token).
     pub fn verify_server(&self) -> Result<(), BridgeError> {
         let token = self.token()?;
         let challenge = auth::random_hex(16);
-        let (_, body) = self.request(
+        let (_, _, body) = self.request(
             "GET",
             &format!("/health?challenge={challenge}"),
             &[("X-BlobTerm-Client", "mcp".into())],
@@ -134,9 +148,20 @@ impl Client {
             ("Content-Type", "application/json".to_string()),
             ("X-BlobTerm-Client", "mcp".into()),
             ("X-BlobTerm-Time", ts),
-            ("X-BlobTerm-Signature", sig),
+            ("X-BlobTerm-Signature", sig.clone()),
         ];
-        let (status, body) = self.request("POST", &format!("/ai/{op}"), &headers, &body, timeout)?;
+        let (status, resp_sig, body) = self.request("POST", &format!("/ai/{op}"), &headers, &body, timeout)?;
+        // Only the user's BlobTerm (it knows the token) can sign the reply to this very
+        // request; a program that took over the port can't feed the AI fake results.
+        let signed = resp_sig.is_some_and(|got| {
+            auth::ct_eq(got.as_bytes(), auth::response_signature(&token, &sig, &body).as_bytes())
+        });
+        if !signed {
+            return Err(match status {
+                401 => BridgeError("BlobTerm refused the request (401: pairing check failed – is the token current?)".into()),
+                _ => BridgeError("the program on the BlobTerm port is not the user's BlobTerm (its reply isn't signed)".into()),
+            });
+        }
         let v: Value = serde_json::from_slice(&body).map_err(|_| BridgeError("BlobTerm sent an unreadable reply".into()))?;
         match v {
             Value::Object(m) if status == 200 => Ok(m),

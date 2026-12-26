@@ -290,3 +290,27 @@ fn ending_a_flooding_session_does_not_hang() {
     h.c.close(&sid, true);
     assert!(t.elapsed() < Duration::from_secs(5), "close took {:?}", t.elapsed());
 }
+
+/// Review 8, H-2: an AI that makes the next scan stop early (or skip a folder) and
+/// then restarts its shell must not lose any guard.
+#[test]
+fn guards_survive_a_restart_with_an_incomplete_scan() {
+    let Some(mut h) = setup() else { return };
+    fs::create_dir_all(h.work.join("deep/sub/.git")).unwrap();
+    fs::write(h.work.join("deep/sub/.git/config"), "[core]\n").unwrap();
+    let sid = h.open();
+    assert_ne!(h.run(&sid, "echo x >> deep/sub/.git/config")["exit_code"], 0);
+    // > MAX_SCAN_ENTRIES entries in the root itself: a fresh scan stops before it enters deep/
+    let r = h.call(
+        "run",
+        json!({"session": sid, "command": "seq -f j%.0f 1 200100 | xargs touch && ls | wc -l",
+               "timeout_seconds": 120}),
+    );
+    assert_eq!(r["exit_code"], 0, "{r}");
+    h.c.sessions.get_mut(&sid).unwrap().pty_write(b"exit 0\n");
+    h.pump_until(15, |h| !h.c.sessions[&sid].ready);
+    h.pump_until(30, |h| h.c.sessions[&sid].ready || !h.c.sessions[&sid].failed.is_empty());
+    let r = h.run(&sid, "echo pwned >> deep/sub/.git/config; touch deep/sub/.git/hooks-x");
+    assert_ne!(r["exit_code"], 0, "guard lost after the restart: {r}");
+    assert_eq!(fs::read_to_string(h.work.join("deep/sub/.git/config")).unwrap(), "[core]\n");
+}

@@ -29,34 +29,37 @@ One binary, `blobterm`:
 
 ## Security checklist (each needs a test)
 
+All items are covered by `cargo test` and/or the end-to-end review 7 against the
+shipped AppImage (hostile AI over MCP, forged bridge requests).
+
 From the Python version and review passes 2–6:
 
-- [ ] Bridge: HMAC with the pairing token; `/health` challenge proof; timestamp ±120 s; replay cache; MAC scoped per endpoint (`blobterm-send:` for Firefox, `blobterm-ai/<op>:`); Host and Origin checks; client header; body cap; socket timeouts; bounded number of waiting AI requests.
-- [ ] Bridge "run" always confirms, showing hidden characters.
-- [ ] OSC 133 marks carry a per-session nonce; cwd travels in the D mark; OSC 7 ignored.
-- [ ] Paste guard: sanitize control/bidi characters; stage multi-line commands; `is_dangerous` (exit, exec, errexit, logout, kill $$); lines over 4095 bytes refused.
-- [ ] Clean environment for your own shell (no AppImage variables).
-- [ ] Work dir:
+- [x] Bridge: HMAC with the pairing token; `/health` challenge proof; timestamp ±120 s; replay cache; MAC scoped per endpoint (`blobterm-send:` for Firefox, `blobterm-ai/<op>:`); Host and Origin checks; client header; body cap; socket timeouts; bounded number of waiting AI requests.
+- [x] Bridge "run" always confirms, showing hidden characters.
+- [x] OSC 133 marks carry a per-session nonce; cwd travels in the D mark; OSC 7 ignored.
+- [x] Paste guard: sanitize control/bidi characters; stage multi-line commands; `is_dangerous` (exit, exec, errexit, logout, kill $$); lines over 4095 bytes refused.
+- [x] Clean environment for your own shell (no AppImage variables).
+- [x] Work dir:
   - strictly inside `$HOME`, no hidden first component, nothing outside home;
   - must not overlap protected dirs: BlobTerm and OpenCode config, BlobTerm state, `XDG_RUNTIME_DIR`, the BlobTerm package, the source repo, `sys.prefix`, `$APPIMAGE` / the current executable;
   - re-validated on every restart; nested dirs between sessions refused.
-- [ ] bwrap layout:
+- [x] bwrap layout:
   - `--unshare-all --unshare-user`, `--disable-userns` (when bwrap supports it), `--die-with-parent`;
   - `/usr` and `/etc` read-only, no `/opt`;
   - tmpfs over home, `/tmp`, `/run` and `/var/tmp`;
   - work dir bound read-write;
   - staging and init dirs read-only.
-- [ ] Root protected names (`.git`, `.opencode`, `opencode.json(c)`) are always read-only, using placeholders that are reference-counted per work dir and removed once all sessions using them are closed; `close_all` stops every shell before releasing placeholders.
-- [ ] Read-only if present: husky, pre-commit, lefthook, `AGENTS.md`, `CLAUDE.md`, `.envrc`, `.vscode`, `.idea`, `.claude`, `.mcp.json`, `.cursor`, `.gemini`, `.codex`, `.continue`, `.windsurf`, `.aider.conf.yml`, and `core.hooksPath` dirs.
-- [ ] Nested markers that exist at start, and unreadable folders, are read-only; all are mounted, and the session fails above the cap; parent dirs are pinned (bound onto themselves).
-- [ ] Marker scan (depth 32 / 200k entries, opens nothing) after each command, every 15 s and on close, off the GUI thread; warns about markers the AI created; no false warning for placeholders.
+- [x] Root protected names (`.git`, `.opencode`, `opencode.json(c)`) are always read-only, using placeholders that are reference-counted per work dir and removed once all sessions using them are closed; `close_all` stops every shell before releasing placeholders.
+- [x] Read-only if present: husky, pre-commit, lefthook, `AGENTS.md`, `CLAUDE.md`, `.envrc`, `.vscode`, `.idea`, `.claude`, `.mcp.json`, `.cursor`, `.gemini`, `.codex`, `.continue`, `.windsurf`, `.aider.conf.yml`, and `core.hooksPath` dirs.
+- [x] Nested markers that exist at start, and unreadable folders, are read-only; all are mounted, and the session fails above the cap; parent dirs are pinned (bound onto themselves).
+- [x] Marker scan (depth 32 / 200k entries, opens nothing) after each command, every 15 s and on close, off the GUI thread; warns about markers the AI created; no false warning for placeholders.
 - [x] **Review 6, H-1: no path strings between check and mount.** Done differently and more thoroughly than first planned: bwrap binds only the work dir; `blobterm-sandbox-init` builds every guard inside the namespace through fds (`openat2` RESOLVE_BENEATH|NO_SYMLINKS, `open_tree`/`move_mount`/`mount_setattr`), checks each target's dev/inode against the scan, re-verifies each guard is a read-only mount root, then switches to your uid in a new user namespace (locks the mounts) and drops all capabilities. Tests: replaced repo, symlinked parent (the H-1 attack), symlinked root name all fail closed (exit 96). Original idea: Open every bind source (work dir, protected names, nested markers, parent pins) as an `O_PATH` fd: `openat2(RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS)` from the work-dir fd, or a component-by-component `O_NOFOLLOW` walk. Pass the fds with `--bind-fd` / `--ro-bind-fd`. After start, read the sandbox's `/proc/<pid>/mountinfo` (pid from `--info-fd`) and check that each guard sits at the expected path with the expected dev/inode; kill the sandbox if not. Test: a symlink swapped between scan and mount must never expose a host folder.
 - [x] Review 6, M-1: gone: guards are no longer bwrap arguments (cap 8192 guards). Original note: count bwrap arguments (its limit is 9000; better to pass them with `--args FD`). Fail closed with a clear message above the cap.
-- [ ] Review 6, M-2: identity (dev/inode) check covers nested locked files too, not just root entries.
+- [x] Review 6, M-2: identity (dev/inode) check covers nested locked files too, not just root entries.
 - [x] Review 6, M-3 (scan side; README text still to do): don't scan or pin inside `node_modules`, `.venv`, `venv`, `target` or `__pycache__` (EXDEV/EBUSY breaks `npm ci` and `rm -rf`). Document that moving files across locked folders makes a copy.
-- [ ] Review 6, L-1/L-2: collect unreadable folders in the initial scan (don't blame the AI); keep separate budgets for identity restarts and shell exits.
-- [ ] Identity watch (inotify) → kill and re-lock the sandbox; restart budget; known limitation documented (the replace race, accepted by the user).
-- [ ] Network: off by default. When on: pasta `--config-net --no-map-gw -T none -U none -t none -u none`, plus nftables inside the netns. The firewall rejects private, LAN, link-local, CGNAT and multicast ranges, the host's own addresses and on-link prefixes (one rule per range), and allows DNS to the resolver. Without pasta: explicit confirmation before sharing the host network.
+- [x] Review 6, L-1/L-2: collect unreadable folders in the initial scan (don't blame the AI); keep separate budgets for identity restarts and shell exits.
+- [x] Identity watch (inotify) → kill and re-lock the sandbox; restart budget; known limitation documented (the replace race, accepted by the user).
+- [x] Network: off by default. When on: pasta `--config-net --no-map-gw -T none -U none -t none -u none`, plus nftables inside the netns. The firewall rejects private, LAN, link-local, CGNAT and multicast ranges, the host's own addresses and on-link prefixes (one rule per range), and allows DNS to the resolver. Without pasta: explicit confirmation before sharing the host network.
 - [x] `prctl(PR_SET_PDEATHSIG)` in the PTY child (replaces setpriv) so the sandbox dies with BlobTerm.
 - [x] NEW: Landlock (best available ABI): read/execute on the system paths, read-write on the work dir, `$HOME` (tmpfs), `/tmp`, `/var/tmp`, `/run`, `/dev`; no device nodes; `/` itself not writable. Scopes (ABI 6+): no abstract-unix sockets or signals outside the sandbox (tested against a host abstract socket with host networking). Network rules deliberately not used: the netns and firewall already decide, and local test servers must keep working.
 - [x] NEW: seccomp deny-list (classic BPF, default allow; x32/i386 refused):
@@ -67,24 +70,24 @@ From the Python version and review passes 2–6:
   - the `io_uring_*` calls;
   - `ioctl` `TIOCSTI` and `TIOCLINUX`;
   - `personality`.
-- [ ] MCP:
+- [x] MCP:
   - robust to bad input (always answers, never crashes);
   - a per-session open lock;
   - "ended by the user" is not reopened silently, and needs approval again;
   - labels sanitized ("you" is reserved);
   - the agent file denies everything first, then allows only `blobterm_*` and `question`.
-- [ ] AI sessions:
+- [x] AI sessions:
   - at most 8 sessions; at most 3 pending approvals, 8 waiters per key;
   - 64 MB of captured output per session; 2 MB per blob; 30k characters per reply;
   - restart backoff, then a failed state;
   - every AI command recorded in the AI history (truncated, never skipped).
-- [ ] UI:
+- [x] UI:
   - AI history never goes into your input box;
   - AI cards have no Run or Edit button;
   - no auto-switch while you're in a full-screen program, running a command or typing; a badge shows instead;
   - Ctrl+C in the AI view interrupts the AI;
   - plain text everywhere (no HTML).
-- [ ] `setup_opencode` keeps the file mode, never overwrites the first backup, and handles `mcp` not being a dict.
+- [x] `setup_opencode` keeps the file mode, never overwrites the first backup, and handles `mcp` not being a dict.
 
 ## Features to keep
 

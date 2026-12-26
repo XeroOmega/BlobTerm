@@ -10,11 +10,7 @@ pub const PRIVATE_V4: [&str; 10] = [
 pub const PRIVATE_V6: [&str; 4] = ["fc00::/7", "fe80::/10", "ff00::/8", "::ffff:0:0/96"];
 
 fn which(name: &str) -> Option<PathBuf> {
-    let path = std::env::var_os("PATH").unwrap_or_else(|| "/usr/local/bin:/usr/bin:/bin".into());
-    std::env::split_paths(&path).chain([PathBuf::from("/usr/sbin"), PathBuf::from("/sbin")]).map(|d| d.join(name)).find(|p| {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-    })
+    crate::system_tool(name)
 }
 
 /// `pasta` on PATH. Debug builds (tests) can override it with `$BLOBTERM_PASTA`.
@@ -66,7 +62,8 @@ pub fn nameservers_from(files: &[&Path]) -> Vec<String> {
 }
 
 fn ip(args: &[&str]) -> String {
-    Command::new(which("ip").unwrap_or_else(|| "ip".into()))
+    let Some(ip) = which("ip") else { return String::new() };
+    Command::new(ip)
         .args(args)
         .output()
         .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())

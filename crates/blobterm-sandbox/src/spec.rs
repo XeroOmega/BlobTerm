@@ -9,8 +9,7 @@ const SYSTEM_DIRS: [&str; 2] = ["/usr", "/etc"]; // not /opt: it holds desktop a
 const ROOT_LINKS: [&str; 6] = ["/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32"];
 
 pub fn bwrap_path() -> Option<PathBuf> {
-    let path = std::env::var_os("PATH").unwrap_or_else(|| "/usr/bin:/bin".into());
-    std::env::split_paths(&path).map(|d| d.join("bwrap")).find(|p| p.is_file())
+    crate::system_tool("bwrap")
 }
 
 pub fn available() -> bool {

@@ -4,7 +4,9 @@
 //! `clone3` → ENOSYS so libc falls back to `clone`), mounting, `ptrace` and
 //! `process_vm_*`, kernel keyrings, `bpf`, `perf_event_open`, `userfaultfd`,
 //! `io_uring_*`, module / kexec loading, `syslog`, file handles, `personality`
-//! changes, and terminal input injection (`ioctl` `TIOCSTI` / `TIOCLINUX`).
+//! changes, terminal input injection (`ioctl` `TIOCSTI` / `TIOCLINUX`) and
+//! `AF_VSOCK` sockets (they reach the VM host – Windows under WSL2 – past the
+//! network namespace).
 //! Foreign ABIs (x32, i386) are refused.
 
 use std::io;
@@ -110,6 +112,14 @@ pub fn program() -> Vec<SockFilter> {
         ins(LD_ABS, 0, 0, off_arg_lo(0)),
         ins(JSET, 0, 1, NS_FLAGS),
         ins(RET, 0, 0, errno(libc::EPERM)),
+        ins(RET, 0, 0, RET_ALLOW),
+    ]);
+    // socket(AF_VSOCK, …): vsock isn't namespaced (review 8, L-4)
+    p.extend([
+        ins(JEQ, 0, 4, libc::SYS_socket as u32),
+        ins(LD_ABS, 0, 0, off_arg_lo(0)),
+        ins(JEQ, 0, 1, libc::AF_VSOCK as u32),
+        ins(RET, 0, 0, errno(libc::EAFNOSUPPORT)),
         ins(RET, 0, 0, RET_ALLOW),
     ]);
     // personality(): only queries / PER_LINUX / PER_LINUX32

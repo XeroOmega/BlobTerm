@@ -122,6 +122,26 @@ fn set_winsize(fd: RawFd, rows: u16, cols: u16) {
     unsafe { libc::ioctl(fd, libc::TIOCSWINSZ, &ws) };
 }
 
+/// Mark every fd >= `from` close-on-exec. Async-signal-safe (used between fork and exec).
+pub fn mark_all_cloexec_from(from: libc::c_uint) {
+    const CLOSE_RANGE_CLOEXEC: libc::c_uint = 1 << 2;
+    // SAFETY: raw syscalls on fd numbers; nothing is dereferenced.
+    unsafe {
+        if libc::syscall(libc::SYS_close_range, from, libc::c_uint::MAX, CLOSE_RANGE_CLOEXEC) == 0 {
+            return;
+        }
+        // kernels before 5.11: walk the fd table up to the soft limit (capped)
+        let mut lim: libc::rlimit = std::mem::zeroed();
+        let max = if libc::getrlimit(libc::RLIMIT_NOFILE, &mut lim) == 0 { lim.rlim_cur.min(1 << 20) } else { 65536 };
+        for fd in from as libc::c_int..max as libc::c_int {
+            let fl = libc::fcntl(fd, libc::F_GETFD);
+            if fl >= 0 && fl & libc::FD_CLOEXEC == 0 {
+                libc::fcntl(fd, libc::F_SETFD, fl | libc::FD_CLOEXEC);
+            }
+        }
+    }
+}
+
 fn set_nonblocking(fd: RawFd) -> io::Result<()> {
     // SAFETY: fcntl on an fd we own.
     unsafe {
@@ -221,6 +241,10 @@ impl Pty {
                         return Err(io::Error::other("parent died"));
                     }
                 }
+                // Nothing of ours leaks into the shell (or the sandbox): GPU buffers, the
+                // AppImage mount, D-Bus/Wayland sockets that a library left inheritable.
+                // Close-on-exec rather than close: std's exec-error pipe must survive until exec.
+                mark_all_cloexec_from(3);
                 for &fd in &keep {
                     let fl = libc::fcntl(fd, libc::F_GETFD);
                     if fl < 0 || libc::fcntl(fd, libc::F_SETFD, fl & !libc::FD_CLOEXEC) < 0 {
