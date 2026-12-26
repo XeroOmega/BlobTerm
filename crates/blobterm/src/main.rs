@@ -1,147 +1,142 @@
-//! BlobTerm v2 – phase 1 spike: a libcosmic window with the blob look.
+//! BlobTerm: a terminal that treats commands and output as blobs – with sandboxed AI agents.
 
-use cosmic::app::Settings;
-use cosmic::iced::{Border, Color, Length, Size};
-use cosmic::prelude::*;
-use cosmic::{Core, executor, iced, widget};
+mod app;
+mod colors;
+mod keys;
+mod raw;
+mod render;
+mod shell;
 
-const APP_ID: &str = "io.github.xeroomega.BlobTerm";
+const USAGE: &str = "\
+usage: blobterm [--shell SHELL] [--cwd DIR] [--clear-history] [--mcp] [--setup-opencode] [--version]
 
-/// Blob accents (user-configurable later); the window itself follows the COSMIC theme.
-#[derive(Clone, Copy)]
-struct Accents {
-    you: Color,
-    ai: Color,
-    output: Color,
-}
+Blob-based terminal for AI-sized commands.
 
-impl Default for Accents {
-    fn default() -> Self {
-        Self {
-            you: Color::from_rgb8(0xf5, 0xa5, 0x24),
-            ai: Color::from_rgb8(0xa7, 0x8b, 0xfa),
-            output: Color::from_rgb8(0x67, 0xe8, 0xf9),
+  --shell SHELL      shell to run (bash or zsh; default: $SHELL)
+  --cwd DIR          starting directory (default: current directory)
+  --clear-history    delete the saved command history and exit
+  --mcp              run the MCP server for AI agents on stdin/stdout (started by OpenCode)
+  --setup-opencode   register BlobTerm's MCP server and a sandbox-only 'blobterm' agent in OpenCode
+  --version          show the version and exit";
+
+/// On X11, libxkbcommon and libxkbcommon-x11 must come from the same install:
+/// a mismatched pair (e.g. a newer libxkbcommon in /usr/local without its -x11
+/// part) crashes every toolkit inside xkb_x11_keymap_new_from_device.
+fn check_xkb_pair() {
+    if std::env::var_os("WAYLAND_DISPLAY").is_some() || std::env::var_os("DISPLAY").is_none() {
+        return;
+    }
+    fn dir_of(lib: &str, sym: &str) -> Option<std::path::PathBuf> {
+        let l = std::ffi::CString::new(lib).ok()?;
+        let s = std::ffi::CString::new(sym).ok()?;
+        // SAFETY: dlopen/dlsym/dladdr on a C library; the handle is kept open.
+        unsafe {
+            let h = libc::dlopen(l.as_ptr(), libc::RTLD_LAZY | libc::RTLD_LOCAL);
+            if h.is_null() {
+                return None;
+            }
+            let f = libc::dlsym(h, s.as_ptr());
+            let mut info: libc::Dl_info = std::mem::zeroed();
+            if f.is_null() || libc::dladdr(f, &mut info) == 0 || info.dli_fname.is_null() {
+                return None;
+            }
+            let path = std::ffi::CStr::from_ptr(info.dli_fname).to_string_lossy().into_owned();
+            std::fs::canonicalize(&path).ok()?.parent().map(|p| p.to_path_buf())
         }
     }
-}
-
-#[derive(Clone, Debug)]
-enum Message {
-    Input(String),
-    Submit,
-    Mode(usize),
-}
-
-struct App {
-    core: Core,
-    accents: Accents,
-    input: String,
-    mode: usize,
-    blobs: Vec<(Kind, String, String)>,
-}
-
-#[derive(Clone, Copy, PartialEq)]
-enum Kind {
-    You,
-    Ai,
-    Output,
-}
-
-impl cosmic::Application for App {
-    type Executor = executor::Default;
-    type Flags = ();
-    type Message = Message;
-    const APP_ID: &'static str = APP_ID;
-
-    fn core(&self) -> &Core {
-        &self.core
+    let (Some(core), Some(x11)) =
+        (dir_of("libxkbcommon.so.0", "xkb_context_new"), dir_of("libxkbcommon-x11.so.0", "xkb_x11_keymap_new_from_device"))
+    else {
+        return;
+    };
+    if core != x11 {
+        eprintln!(
+            "blobterm: warning: libxkbcommon comes from {} but libxkbcommon-x11 from {}.\n\
+             If they are different versions, X11 apps crash while reading the keymap. Install the matching \
+             libxkbcommon-x11 there, or remove the extra libxkbcommon (or start BlobTerm with \
+             LD_LIBRARY_PATH={}).",
+            core.display(),
+            x11.display(),
+            x11.display()
+        );
     }
-    fn core_mut(&mut self) -> &mut Core {
-        &mut self.core
-    }
+}
 
-    fn init(core: Core, _flags: ()) -> (Self, cosmic::app::Task<Message>) {
-        let blobs = vec![
-            (Kind::You, "👤 YOU".into(), "echo hello-from-you; false".into()),
-            (Kind::Output, "◆ OUTPUT  ✗ 1".into(), "hello-from-you".into()),
-            (Kind::Ai, "🤖 build · gpt-oss-20b".into(), "ls -la; python3 -c 'print(6*7)'".into()),
-            (Kind::Output, "◆ OUTPUT  ✓ 0".into(), "total 0\ndrwxrwxr-x 2 you you 40 .\n42".into()),
-        ];
-        let mut app = App { core, accents: Accents::default(), input: String::new(), mode: 0, blobs };
-        let title = match app.core.main_window_id() {
-            Some(id) => app.set_window_title("BlobTerm".into(), id),
-            None => cosmic::app::Task::none(),
+fn main() {
+    let mut shell = None;
+    let mut cwd = None;
+    let mut args = std::env::args().skip(1);
+    while let Some(a) = args.next() {
+        let (flag, inline) = match a.split_once('=') {
+            Some((f, v)) if f.starts_with("--") => (f.to_string(), Some(v.to_string())),
+            _ => (a.clone(), None),
         };
-        (app, title)
-    }
-
-    fn header_start(&self) -> Vec<Element<'_, Message>> {
-        let you = if self.mode == 0 { widget::button::suggested("👤 You") } else { widget::button::standard("👤 You") };
-        let ai = if self.mode == 1 { widget::button::suggested("🤖 build · gpt-oss-20b") } else { widget::button::standard("🤖 build · gpt-oss-20b") };
-        vec![you.on_press(Message::Mode(0)).into(), ai.on_press(Message::Mode(1)).into()]
-    }
-
-    fn update(&mut self, message: Message) -> cosmic::app::Task<Message> {
-        match message {
-            Message::Input(v) => self.input = v,
-            Message::Submit => {
-                if !self.input.trim().is_empty() {
-                    let cmd = std::mem::take(&mut self.input);
-                    self.blobs.push((Kind::You, "👤 YOU".into(), cmd));
+        let mut value = |name: &str| {
+            inline.clone().or_else(|| args.next()).unwrap_or_else(|| {
+                eprintln!("blobterm: {name} needs a value\n{USAGE}");
+                std::process::exit(2)
+            })
+        };
+        match flag.as_str() {
+            "--mcp" => std::process::exit(blobterm_mcp::main()),
+            "--setup-opencode" => {
+                match blobterm_mcp::setup::setup_opencode(&blobterm_mcp::setup::opencode_config_dir(), &blobterm_mcp::setup::mcp_command()) {
+                    Ok(lines) => {
+                        for l in lines {
+                            println!("{l}");
+                        }
+                        println!("Restart OpenCode, then pick the 'blobterm' agent (Tab) – BlobTerm must be running.");
+                        std::process::exit(0)
+                    }
+                    Err(e) => {
+                        eprintln!("blobterm: could not set up OpenCode: {e}");
+                        std::process::exit(1)
+                    }
                 }
             }
-            Message::Mode(m) => self.mode = m,
+            "--clear-history" => {
+                let mut store = blobterm_core::history::HistoryStore::new(blobterm_core::history::default_path());
+                store.clear();
+                match store.error.take() {
+                    Some(e) => {
+                        eprintln!("blobterm: could not clear {}: {e}", store.path.display());
+                        std::process::exit(1)
+                    }
+                    None => {
+                        println!("Cleared {}", store.path.display());
+                        std::process::exit(0)
+                    }
+                }
+            }
+            "--version" | "-V" => {
+                println!("BlobTerm {}", env!("CARGO_PKG_VERSION"));
+                return;
+            }
+            "--help" | "-h" => {
+                println!("{USAGE}");
+                return;
+            }
+            "--shell" => shell = Some(value("--shell")),
+            "--cwd" => cwd = Some(value("--cwd")),
+            other => {
+                eprintln!("blobterm: unknown option {other}\n{USAGE}");
+                std::process::exit(2)
+            }
         }
-        cosmic::app::Task::none()
     }
-
-    fn view(&self) -> Element<'_, Message> {
-        let spacing = cosmic::theme::spacing();
-        let mut feed = widget::column::with_capacity(self.blobs.len()).spacing(spacing.space_xs);
-        for (kind, title, body) in &self.blobs {
-            let accent = match kind {
-                Kind::You => self.accents.you,
-                Kind::Ai => self.accents.ai,
-                Kind::Output => self.accents.output,
-            };
-            let card = widget::column::with_capacity(2)
-                .spacing(spacing.space_xxs)
-                .push(widget::text::heading(title.clone()).class(cosmic::theme::Text::Color(accent)))
-                .push(widget::text::monotext(body.clone()));
-            let accent_c = accent;
-            feed = feed.push(
-                widget::container(card)
-                    .padding(spacing.space_s)
-                    .width(Length::Fill)
-                    .class(cosmic::theme::Container::custom(move |theme| {
-                        let bg = theme.cosmic().primary_component_color();
-                        iced::widget::container::Style {
-                            background: Some(iced::Background::Color(Color { a: 1.0, ..bg.into() })),
-                            border: Border { color: accent_c, width: 2.0, radius: 10.0.into() },
-                            ..Default::default()
-                        }
-                    })),
-            );
-        }
-        let input = widget::row::with_capacity(2)
-            .spacing(spacing.space_xs)
-            .push(
-                widget::text_input::text_input("Enter a command or paste an AI blob…", &self.input)
-                    .on_input(Message::Input)
-                    .on_submit(|_| Message::Submit)
-                    .width(Length::Fill),
-            )
-            .push(widget::button::suggested("▶ Run").on_press(Message::Submit));
-        widget::column::with_capacity(2)
-            .padding(spacing.space_s)
-            .spacing(spacing.space_s)
-            .push(widget::scrollable(feed).height(Length::Fill))
-            .push(input)
-            .into()
+    let cwd = cwd
+        .or_else(|| std::env::var("BLOBTERM_CWD").ok().filter(|s| !s.is_empty()))
+        .map(|c| match c.strip_prefix("~") {
+            Some(rest) => format!("{}{rest}", blobterm_core::history::home_dir().display()),
+            None => c,
+        })
+        .or_else(|| std::env::current_dir().ok().map(|d| d.to_string_lossy().into_owned()))
+        .unwrap_or_else(|| blobterm_core::history::home_dir().to_string_lossy().into_owned());
+    let cwd = std::fs::canonicalize(&cwd).map(|p| p.to_string_lossy().into_owned()).unwrap_or(cwd);
+    check_xkb_pair();
+    app::install_signal_handlers();
+    if let Err(e) = cosmic::app::run::<app::App>(app::settings(), app::Flags { shell, cwd }) {
+        eprintln!("blobterm: {e}");
+        std::process::exit(1);
     }
-}
-
-fn main() -> cosmic::iced::Result {
-    let settings = Settings::default().size(Size::new(1000.0, 720.0));
-    cosmic::app::run::<App>(settings, ())
 }

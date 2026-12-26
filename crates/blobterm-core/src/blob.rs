@@ -65,6 +65,13 @@ impl Block {
         self.author.is_some()
     }
 
+    /// Bytes ever appended (the trimmed middle included, the marker not): grows
+    /// monotonically, so a renderer knows how many bytes at the end of `raw` are new.
+    pub fn logical_len(&self) -> usize {
+        let marker = if self.omitted_bytes > 0 { MARKER.len() } else { 0 };
+        self.raw.len() - marker + self.omitted_bytes
+    }
+
     pub fn clean_text(&self) -> String {
         strip_ansi(&self.raw)
     }
@@ -107,6 +114,20 @@ impl Block {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn logical_len_counts_every_appended_byte() {
+        let mut b = Block::output(1, "/", None);
+        let chunk = vec![b'x'; 1000 * 1024 - 1].into_iter().chain([b'\n']).collect::<Vec<u8>>();
+        let mut total = 0;
+        for _ in 0..30 {
+            b.append(&chunk);
+            total += chunk.len();
+            assert_eq!(b.logical_len(), total);
+            assert!(b.raw.ends_with(&chunk));
+        }
+        assert!(b.omitted_bytes > 0);
+    }
 
     #[test]
     fn block_model() {

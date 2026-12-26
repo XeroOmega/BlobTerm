@@ -7,4 +7,17 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
-libcosmic = { workspace = true, features = ["winit", "wayland", "x11", "tokio", "wgpu", "multi-window", "dbus-config", "a11y"] }
+libcosmic = { workspace = true, features = ["winit", "wayland", "x11", "tokio", "wgpu", "multi-window", "dbus-config", "a11y", "xdg-portal"] }
+blobterm-core = { path = "../blobterm-core" }
+blobterm-pty = { path = "../blobterm-pty" }
+blobterm-sandbox = { path = "../blobterm-sandbox" }
+blobterm-bridge = { path = "../blobterm-bridge" }
+blobterm-mcp = { path = "../blobterm-mcp" }
+blobterm-ai = { path = "../blobterm-ai" }
+alacritty_terminal = "0.25"
+futures = "0.3"
+libc = "0.2"
+serde_json = { version = "1", features = ["preserve_order"] }
+
+[dev-dependencies]
+tempfile = "3"
