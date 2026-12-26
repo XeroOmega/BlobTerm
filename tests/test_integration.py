@@ -209,3 +209,66 @@ def test_arrow_keys_move_cursor_in_nano(qapp, window, tmp_path):
     _key(qapp, rv, Qt.Key.Key_X, Qt.KeyboardModifier.ControlModifier)  # exit
     assert wait_until(qapp, lambda: not window._busy, 5)
     assert f.read_text().lower() == "abc\ndxef\n"
+
+
+def test_input_bar_paste_button(qapp):
+    from PySide6.QtWidgets import QApplication
+
+    from blobterm.widgets.input_bar import InputBar
+
+    bar = InputBar()
+    cb = QApplication.clipboard()
+    cb.setText("")
+    qapp.processEvents()
+    assert not bar.paste_btn.isEnabled()
+    cb.setText("echo one\r\necho\u00a0two")
+    qapp.processEvents()
+    assert bar.paste_btn.isEnabled()
+    bar.set_text("# ")
+    bar.paste_btn.click()
+    assert bar.text() == "# echo one\necho two"
+
+
+def test_output_card_not_clipped(qapp, window):
+    new = run(qapp, window, "echo hello")
+    card = new[1]
+    qapp.processEvents()
+    assert wait_until(qapp, lambda: card.body.height() >= card.body.fontMetrics().lineSpacing(), 2)
+    sb = card.body.verticalScrollBar()
+    assert sb.maximum() == 0, f"one-line output scrolls (max={sb.maximum()}, h={card.body.height()})"
+
+
+def test_card_rendering_newlines_and_cr(qapp):
+    from blobterm.blob_model import BlockModel
+    from blobterm.widgets.blob_card import BlobCard
+
+    c = BlobCard(BlockModel.for_output("/"))
+    for chunk in (b"a\r\n", b"b\n", b"\n", b"10%\r50%\r100%\r\n", b"x\b", b"y\n"):
+        c.append_bytes(chunk)
+    assert c.body.toPlainText() == "a\nb\n\n100%\ny"
+    assert c.text() == "a\nb\n\n100%\ny\n"  # copy keeps the real bytes
+
+
+def test_history_persists_across_windows(qapp, tmp_path, monkeypatch):
+    from blobterm.history import HistoryStore
+    from blobterm.main_window import BlobTermWindow
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    store = HistoryStore(str(tmp_path / "hist.gz"))
+    w = BlobTermWindow(shell="/bin/bash", cwd=str(tmp_path), history=store)
+    w.show()
+    try:
+        assert wait_until(qapp, lambda: w._shell_ready, 10)
+        run(qapp, w, "echo first")
+        run(qapp, w, " echo private")
+        w._on_bridge_payload("echo from-bridge", "run")
+        assert wait_until(qapp, lambda: not w._busy, 10)
+    finally:
+        w.close()
+    w2 = BlobTermWindow(shell="/bin/bash", cwd=str(tmp_path), history=store, autostart=False)
+    try:
+        assert w2.input_bar.history() == ["echo first", "echo from-bridge"]
+        w2.input_bar._history_prev()
+        assert w2.input_bar.text() == "echo from-bridge"
+    finally:
+        w2.close()

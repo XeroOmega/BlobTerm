@@ -24,6 +24,12 @@ can be copied, re-run, edited or saved with one click.
 - **Full-screen programs** (vim, less, htop, nano) switch automatically to a
   raw terminal view backed by the [`pyte`](https://github.com/selectel/pyte)
   VT100 emulator.
+- **Persistent history**: Up/Down recall commands from earlier sessions too.
+  History is kept in a small gzip file, `~/.local/state/blobterm/history.jsonl.gz`
+  (override with `$BLOBTERM_HISTFILE`), capped at the last 5,000 commands
+  (about 100 KB). The file is private (`0600`), commands over 100 KB are
+  skipped, and, as in bash, **commands starting with a space aren't saved**.
+  `blobterm --clear-history` (or `python main.py --clear-history`) erases it.
 - **Crash recovery**: if the shell exits, a banner offers a one-click restart.
   Running a command also restarts it.
 
@@ -32,7 +38,8 @@ can be copied, re-run, edited or saved with one click.
 | Key | Action |
 | --- | --- |
 | Enter / Shift+Enter | run / newline in the input box |
-| Up / Down | command history (on the first / last line) |
+| Up / Down | command history, including past sessions (on the first / last line) |
+| 📋 Paste button | paste the clipboard into the input box (same as Ctrl+V) |
 | Ctrl+C | copy the selection, otherwise interrupt the running command (clears the input when idle) |
 | Ctrl+Shift+C | copy the selection |
 | Ctrl+B | save the clipboard to a file in the cwd and insert its name |
@@ -129,6 +136,7 @@ src/blobterm/
   blob_manager.py   turns parser events into cards
   blob_model.py     BlockModel data class
   paste_guard.py    stages multi-line blobs into temp scripts
+  history.py        persistent gzip command history
   ipc_server.py     localhost bridge for the Firefox extension
   ansi.py           ANSI decoding, stripping, HTML export
   shortcuts.py      app-wide key handling, paste-to-file

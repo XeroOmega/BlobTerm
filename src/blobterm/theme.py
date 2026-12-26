@@ -95,6 +95,9 @@ QPushButton:pressed {{ background-color: #1b1f30; }}
 QPushButton#CardButton {{ background: transparent; padding: 2px 6px; }}
 QPushButton#CardButton:hover {{ background-color: {button_hover}; }}
 QPushButton#RunButton {{ background-color: {input}; color: #ffffff; font-weight: bold; }}
+QPushButton#PasteButton {{ border: 1px solid {output}; color: {output}; }}
+QPushButton#PasteButton:hover {{ background-color: {output_bg}; }}
+QPushButton:disabled {{ color: {muted}; border-color: {button}; background-color: {panel}; }}
 
 QFrame#Banner {{
     background-color: #3b1820;

@@ -1,7 +1,10 @@
 import os
 import sys
 
+import tempfile  # noqa: E402
+
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+os.environ["BLOBTERM_HISTFILE"] = os.path.join(tempfile.mkdtemp(prefix="blobterm_test_hist_"), "history.jsonl.gz")
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
 import pytest  # noqa: E402

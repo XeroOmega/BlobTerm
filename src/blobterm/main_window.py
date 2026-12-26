@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
 
 from blobterm.blob_manager import BlobManager
 from blobterm.fallback.raw_view import RawView
+from blobterm.history import HistoryStore
 from blobterm.ipc_server import BlobTermBridge
 from blobterm.osc_parser import OscParser
 from blobterm.paste_guard import PasteGuard
@@ -34,7 +35,7 @@ from blobterm.widgets.terminal_feed import TerminalFeed
 
 class BlobTermWindow(QMainWindow):
     def __init__(self, shell: Optional[str] = None, cwd: Optional[str] = None,
-                 autostart: bool = True) -> None:
+                 autostart: bool = True, history: Optional[HistoryStore] = None) -> None:
         super().__init__()
         self.setWindowTitle("BlobTerm")
         self.resize(1120, 780)
@@ -49,6 +50,9 @@ class BlobTermWindow(QMainWindow):
         self.parser = OscParser(parent=self)
         self._build_ui()
         self._wire()
+
+        self.history = history if history is not None else HistoryStore()
+        self.input_bar.set_history(self.history.commands())
 
         self.bridge = BlobTermBridge(parent=self)
         self.bridge.payload_received.connect(self._on_bridge_payload)
@@ -207,6 +211,10 @@ class BlobTermWindow(QMainWindow):
             self.flash("Waiting for the shell to start…")
             return
         self.manager.record_input(cmd, self.cwd)
+        self.input_bar.add_history(cmd)
+        if not self.history.add(cmd, self.cwd) and self.history.error:
+            self.flash(f"History not saved: {self.history.error}", 6000)
+            self.history.error = None
         prepared = self.paste_guard.prepare(cmd)
         self._pending_script = prepared.temp_script_path
         self._set_busy(True)

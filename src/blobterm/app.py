@@ -14,6 +14,7 @@ from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication
 
 from blobterm import __version__
+from blobterm.history import HistoryStore
 from blobterm.main_window import BlobTermWindow
 from blobterm.theme import apply_theme
 
@@ -30,8 +31,16 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="blobterm", description="Blob-based terminal for AI-sized commands.")
     parser.add_argument("--shell", help="shell to run (bash or zsh; default: $SHELL)")
     parser.add_argument("--cwd", help="starting directory (default: current directory)")
+    parser.add_argument("--clear-history", action="store_true",
+                        help="delete the saved command history and exit")
     parser.add_argument("--version", action="version", version=f"BlobTerm {__version__}")
     args, qt_args = parser.parse_known_args(argv if argv is not None else sys.argv[1:])
+
+    if args.clear_history:
+        store = HistoryStore()
+        store.clear()
+        print(f"Cleared {store.path}")
+        return 0
 
     app = QApplication([sys.argv[0], *qt_args])
     app.setApplicationName("BlobTerm")

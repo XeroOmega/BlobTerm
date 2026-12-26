@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import math
+
 from typing import Optional
 
 from PySide6.QtCore import Qt, QTimer, Signal
@@ -36,6 +38,7 @@ class AnsiTextSink:
         self.edit = edit
         self.decoder = AnsiDecoder()
         self._pending_cr = False
+        self._held_nl = 0  # trailing newlines, rendered only once more text follows
         self._formats: dict[Style, QTextCharFormat] = {}
         self.rendered_chars = 0
         self.truncated = False
@@ -70,18 +73,34 @@ class AnsiTextSink:
         for op in self.decoder.feed(data):
             kind = op[0]
             if kind == "text":
-                self._insert_text(cur, op[1], op[2])
+                body = op[1].rstrip("\n")
+                newlines = len(op[1]) - len(body)
+                if body:
+                    self._flush_newlines(cur)
+                    self._insert_text(cur, body, op[2])
+                if newlines:
+                    self._held_nl += newlines
+                    self._pending_cr = False  # "\r\n" is just a line break
             elif kind == "cr":
                 self._pending_cr = True
             elif kind == "bs":
-                cur.deletePreviousChar()
+                if not self._held_nl:  # backspace at column 0 does nothing
+                    cur.deletePreviousChar()
             elif kind == "erase_line":
-                self._clear_line(cur)
+                if not self._held_nl:
+                    self._clear_line(cur)
         cur.endEditBlock()
         if self.rendered_chars > MAX_RENDERED_CHARS:
             self.truncated = True
+            self._flush_newlines(cur)
             cur.insertText("\n… output too large to display – use Copy or Save to get all of it.",
                            self._fmt(Style(fg=COLORS["warn"], italic=True)))
+
+    def _flush_newlines(self, cur: QTextCursor) -> None:
+        if self._held_nl:
+            cur.insertText("\n" * self._held_nl)
+            self.rendered_chars += self._held_nl
+            self._held_nl = 0
 
     def _clear_line(self, cur: QTextCursor) -> None:
         cur.movePosition(QTextCursor.MoveOperation.StartOfBlock, QTextCursor.MoveMode.KeepAnchor)
@@ -209,9 +228,7 @@ class BlobCard(QFrame):
             return
         doc = self.body.document()
         doc.setTextWidth(max(50, self.body.viewport().width()))
-        h = int(doc.size().height()) + 6
-        if doc.blockCount() > 1 and not doc.lastBlock().text():
-            h -= self.body.fontMetrics().lineSpacing()  # trailing newline
+        h = math.ceil(doc.size().height()) + 2 * self.body.frameWidth() + 2
         if not self.model.raw_bytes and not self.is_input:
             h = 0
         self.body.setFixedHeight(max(0, min(h, MAX_BODY_HEIGHT)))

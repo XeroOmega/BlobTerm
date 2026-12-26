@@ -7,6 +7,7 @@ from typing import List, Optional
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QKeyEvent, QTextCursor
 from PySide6.QtWidgets import (
+    QApplication,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -19,6 +20,11 @@ from PySide6.QtWidgets import (
 from blobterm.theme import mono_font
 
 MAX_EDITOR_LINES = 10
+
+
+def normalize_paste(text: str) -> str:
+    """Line endings from web/AI UIs -> ``\n``; non-breaking spaces -> spaces."""
+    return text.replace("\r\n", "\n").replace("\r", "\n").replace("\u00a0", " ")
 
 
 class _Editor(QPlainTextEdit):
@@ -46,7 +52,7 @@ class _Editor(QPlainTextEdit):
     def insertFromMimeData(self, source) -> None:  # noqa: N802
         # Paste as plain text and normalise line endings from web/AI UIs.
         if source.hasText():
-            self.insertPlainText(source.text().replace("\r\n", "\n").replace("\r", "\n"))
+            self.insertPlainText(normalize_paste(source.text()))
         else:
             super().insertFromMimeData(source)
 
@@ -94,13 +100,28 @@ class InputBar(QFrame):
         self.editor.history_prev.connect(self._history_prev)
         self.editor.history_next.connect(self._history_next)
         self.editor.textChanged.connect(self._update_height)
+        self.paste_btn = QPushButton("📋 Paste")
+        self.paste_btn.setObjectName("PasteButton")
+        self.paste_btn.setToolTip("Paste the clipboard into the input box (Ctrl+V)")
+        self.paste_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.paste_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.paste_btn.clicked.connect(self.paste_clipboard)
         self.run_btn = QPushButton("▶ Run")
         self.run_btn.setObjectName("RunButton")
         self.run_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.run_btn.clicked.connect(self.submit)
+        buttons = QVBoxLayout()
+        buttons.setSpacing(4)
+        buttons.addStretch(1)
+        buttons.addWidget(self.paste_btn)
+        buttons.addWidget(self.run_btn)
         row.addWidget(self.editor, 1)
-        row.addWidget(self.run_btn, 0, Qt.AlignmentFlag.AlignBottom)
+        row.addLayout(buttons)
         outer.addLayout(row)
+
+        clipboard = QApplication.clipboard()
+        clipboard.dataChanged.connect(self._update_paste_button)
+        self._update_paste_button()
 
         self.set_cwd(self._cwd)
         self.set_busy(False)
@@ -118,6 +139,23 @@ class InputBar(QFrame):
     def insert_text(self, text: str) -> None:
         self.editor.insertPlainText(text)
         self.editor.setFocus()
+
+    def paste_clipboard(self) -> None:
+        """Insert the clipboard text at the cursor (replacing any selection)."""
+        text = QApplication.clipboard().text()
+        if not text:
+            self._update_paste_button()
+            return
+        self.editor.insertPlainText(normalize_paste(text))
+        self.editor.ensureCursorVisible()
+        self.editor.setFocus()
+
+    def _update_paste_button(self) -> None:
+        has_text = bool(QApplication.clipboard().text())
+        self.paste_btn.setEnabled(has_text)
+        self.paste_btn.setToolTip(
+            "Paste the clipboard into the input box (Ctrl+V)" if has_text else "Clipboard is empty"
+        )
 
     def clear(self) -> None:
         self.editor.clear()
@@ -146,11 +184,22 @@ class InputBar(QFrame):
     def busy(self) -> bool:
         return self._busy
 
+    def set_history(self, commands: List[str]) -> None:
+        self._history = list(commands)
+        self._hist_pos = len(self._history)
+        self._draft = ""
+
+    def add_history(self, command: str, limit: int = 5000) -> None:
+        if command.strip() and (not self._history or self._history[-1] != command):
+            self._history.append(command)
+            del self._history[:-limit]
+        self._hist_pos = len(self._history)
+
+    def history(self) -> List[str]:
+        return list(self._history)
+
     def submit(self) -> None:
         text = self.text()
-        if not self._busy and text.strip():
-            if not self._history or self._history[-1] != text:
-                self._history.append(text)
         self._hist_pos = len(self._history)
         self._draft = ""
         self.editor.clear()
