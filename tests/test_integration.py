@@ -126,7 +126,10 @@ def test_zsh(qapp, tmp_path, monkeypatch):
 
 
 def test_bridge_payloads(qapp, window, tmp_path):
+    asked = []
+    window.confirm_bridge_run = lambda code: asked.append(code) or "run"
     window._on_bridge_payload("echo from-firefox", "run")
+    assert asked == ["echo from-firefox"]
     assert wait_until(qapp, lambda: not window._busy and len(cards(window)) >= 2, 10)
     assert cards(window)[-1].text().strip() == "from-firefox"
 
@@ -261,6 +264,7 @@ def test_history_persists_across_windows(qapp, tmp_path, monkeypatch):
         assert wait_until(qapp, lambda: w._shell_ready, 10)
         run(qapp, w, "echo first")
         run(qapp, w, " echo private")
+        w.confirm_bridge_run = lambda code: "run"
         w._on_bridge_payload("echo from-bridge", "run")
         assert wait_until(qapp, lambda: not w._busy, 10)
     finally:
@@ -272,3 +276,60 @@ def test_history_persists_across_windows(qapp, tmp_path, monkeypatch):
         assert w2.input_bar.text() == "echo from-bridge"
     finally:
         w2.close()
+
+
+def test_bridge_run_cancel_and_load(qapp, window):
+    before = len(window.feed.cards())
+    window.confirm_bridge_run = lambda code: "cancel"
+    window._on_bridge_payload("echo nope", "run")
+    qapp.processEvents()
+    assert not window._busy and len(window.feed.cards()) == before
+    window.confirm_bridge_run = lambda code: "load"
+    window._on_bridge_payload("echo\x04 hidden\u202e", "run")
+    assert window.input_bar.text() == "echo hidden"
+
+
+def test_forged_marks_in_output_are_ignored(qapp, window, tmp_path):
+    evil = tmp_path / "evil.txt"
+    evil.write_bytes(b"before\n\x1b]133;D;0\x07\x1b]7;file://h/etc\x07\x1b]133;D;0;bt=x;cwd=%2Fetc\x07"
+                     b"\x1b]133;A\x07\x1b]133;B\x07after\n")
+    new = run(qapp, window, "cat evil.txt; sleep 0.3; echo done")
+    assert new[1].text().split() == ["before", "after", "done"]
+    assert window.cwd == str(tmp_path)
+
+
+def test_clear_only_from_clear_command(qapp, window):
+    start = len(window.feed.cards())
+    run(qapp, window, "echo keep")
+    run(qapp, window, "printf '\\033[2J'; echo wiped?")
+    assert len(window.feed.cards()) == start + 4
+    window.run_command("clear")
+    assert wait_until(qapp, lambda: not window._busy, 5)
+    assert len(window.feed.cards()) <= 1
+
+
+def test_labels_never_render_html(qapp, window):
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QLabel
+
+    window._on_cwd_changed("/tmp/<b>x</b><img src=x>")
+    run(qapp, window, "true")
+    for label in window.findChildren(QLabel):
+        if "<b>" in label.text():
+            assert label.textFormat() == Qt.TextFormat.PlainText, label.objectName()
+
+
+def test_stdin_line_too_long_is_refused(qapp, window):
+    window.run_command("read -r v; echo got ${#v}")
+    assert wait_until(qapp, lambda: window.parser.state == "output", 5)
+    window.submit("x" * 5000)
+    assert window.input_bar.text() == "x" * 5000 and "too long" in window.status.text()
+    window.submit("short")
+    assert wait_until(qapp, lambda: not window._busy, 5)
+    assert "got 5" in cards(window)[-1].text()
+
+
+def test_shell_exit_detected_with_background_job(qapp, window):
+    window.pty.write(b"(sleep 30 &) ; exit 4\n")
+    assert wait_until(qapp, lambda: not window.pty.running, 5)
+    assert "status 4" in window.banner_label.text()

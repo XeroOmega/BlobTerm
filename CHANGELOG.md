@@ -14,7 +14,53 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   at 5,000 commands. Commands starting with a space aren't saved, and
   `--clear-history` erases the file.
 
+- 🦊 **Pair Firefox** button and the extension's settings page (pairing code,
+  connection test, permission grant).
+- Shell-exit detection through a pidfd, so the exit is noticed even when a
+  background job keeps the terminal open.
+- A warning banner when shell integration isn't detected, instead of waiting
+  forever.
+
+### Security
+- **Bridge authentication:** requests must be signed with a pairing secret
+  (HMAC-SHA256, timestamp and replay protection), and BlobTerm proves its
+  identity before the extension sends anything. Before, any local process, any
+  other user on the machine, or any other browser extension could run commands.
+- **Run from Firefox always asks:** BlobTerm shows the exact text, including
+  characters that were hidden on the page.
+- **Shell marks can't be forged:** OSC 133 marks carry a per-session nonce, so
+  program output can no longer fake "command finished", exit codes or the
+  working directory. The cwd is now URL-encoded correctly in zsh too.
+- **Plain-text labels:** all labels and dialogs showing the cwd, file names
+  or errors are plain text, so a folder name can no longer inject HTML.
+- **Control and bidi characters** are removed from pasted and loaded text, and
+  commands containing them are never typed into readline.
+- **PasteGuard** also catches `exec`, `logout`, `set -o errexit` and `kill $$`,
+  and no longer reacts to `exit` inside comments or strings.
+- **Ctrl+B paste-to-file** refuses to follow symlinks.
+- **`/health`** requires the client header, so web pages can't detect BlobTerm.
+- **Bridge connections** time out after 15 s.
+- **`clear` from output:** only the `clear`/`reset` commands wipe the feed; other
+  programs' clear-screen output no longer does.
+- **Build download:** `appimagetool` is pinned to 1.9.1 and its SHA-256 is
+  verified before it runs.
+- **AppImage environment:** the AppImage's bundled-library paths
+  (`LD_LIBRARY_PATH` and similar) no longer leak into your shell.
+
 ### Fixed
+- **Memory:** huge output (`yes`, `cat` of a big log) no longer grows memory
+  without limit. Each block keeps its first 1 MB and its last 7 MB, and the
+  reader applies backpressure.
+- **Blank output:** long runs of blank output no longer slow down quadratically.
+- **Crashed full-screen programs:** a program that crashes without leaving full
+  screen no longer leaves BlobTerm stuck in the raw view; the next prompt
+  restores the feed.
+- **Unterminated escape sequences** hold back at most 4 KB of output (it was 64 KB).
+- **Long input lines:** lines over 4095 bytes sent to a running program are
+  refused with an explanation. The terminal would silently cut them off.
+- **System bash config:** `/etc/bash.bashrc` was loaded twice on Debian and Ubuntu.
+- **Your own `HISTCONTROL`** setting is kept, and zsh no longer records
+  BlobTerm's helper commands in history.
 - One-line output cards were clipped and showed a scrollbar, because a trailing
   newline was rendered as an extra empty row.
 

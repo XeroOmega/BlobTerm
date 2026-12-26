@@ -7,22 +7,39 @@ Endpoints (``127.0.0.1:47321`` only):
 * ``GET /health``   – ``{"status": "ok", "app": "BlobTerm"}``
 * ``POST /send``    – ``{"code": "...", "action": "load" | "run" | "save_file"}``
 
-Security: because ``"run"`` executes code, a web page must never be able to
-reach ``/send``.  Browsers always attach an ``Origin`` header to cross-origin
-requests and cannot forge it, so requests are rejected unless
+Security.  ``"run"`` executes code, so only the paired extension may send.
 
-* the ``Host`` header is ``127.0.0.1:<port>`` / ``localhost:<port>``
-  (defeats DNS rebinding),
-* the ``Origin`` is absent (local non-browser tools) or a browser-extension
-  origin (``moz-extension://`` / ``chrome-extension://``), and
-* ``POST /send`` carries the ``X-BlobTerm-Client`` header (a custom header
-  forces a CORS preflight, which web origins never pass).
+* **Pairing secret** – a random token in ``~/.config/blobterm/bridge-token``
+  (``0600``), pasted once into the extension's options.  It never crosses the
+  wire:
+
+  - ``GET /health?challenge=<hex>`` answers with
+    ``proof = HMAC(token, "blobterm-server:" + challenge)`` so the extension
+    can verify it is talking to *this* BlobTerm (not another local user or
+    program squatting on the port) before sending anything;
+  - ``POST /send`` must carry ``X-BlobTerm-Time`` (unix seconds) and
+    ``X-BlobTerm-Signature = HMAC(token, "blobterm-send:" + time + ":" + body)``;
+    old timestamps and replayed signatures are rejected.
+
+  This stops other local users, sandboxed apps sharing the network, other
+  browser extensions and web pages alike.
+* ``Host`` must be ``127.0.0.1:<port>`` / ``localhost:<port>`` (DNS rebinding).
+* ``Origin`` must be absent or a browser-extension origin, and every request
+  needs the ``X-BlobTerm-Client`` header (so ``<img>``/form requests from web
+  pages are refused without even revealing that BlobTerm is running).
 """
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
+import os
+import re
+import secrets
 import threading
+import time
+from urllib.parse import parse_qs, urlsplit
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Optional
 
@@ -32,7 +49,47 @@ DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 47321
 ACTIONS = ("load", "run", "save_file")
 CLIENT_HEADER = "X-BlobTerm-Client"
+TIME_HEADER = "X-BlobTerm-Time"
+SIGNATURE_HEADER = "X-BlobTerm-Signature"
 MAX_BODY = 8 * 1024 * 1024
+MAX_CLOCK_SKEW = 120  # seconds
+_HEX_RE = re.compile(r"^[0-9a-fA-F]{16,128}$")
+
+
+def default_token_path() -> str:
+    config = os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.path.expanduser("~"), ".config")
+    return os.path.join(config, "blobterm", "bridge-token")
+
+
+def load_or_create_token(path: Optional[str] = None) -> str:
+    """Read the pairing token, creating a new random one (``0600``) if needed."""
+    path = path or default_token_path()
+    try:
+        with open(path, encoding="ascii") as f:
+            token = f.read().strip()
+        if _HEX_RE.match(token) and len(token) >= 32:
+            return token
+    except (FileNotFoundError, UnicodeDecodeError):
+        pass
+    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+    token = secrets.token_hex(32)
+    fd = os.open(path + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "w", encoding="ascii") as f:
+        f.write(token + "\n")
+    os.replace(path + ".tmp", path)
+    return token
+
+
+def sign(token: str, message: bytes) -> str:
+    return hmac.new(token.encode("ascii"), message, hashlib.sha256).hexdigest()
+
+
+def server_proof(token: str, challenge: str) -> str:
+    return sign(token, b"blobterm-server:" + challenge.encode("ascii"))
+
+
+def send_signature(token: str, timestamp: str, body: bytes) -> str:
+    return sign(token, b"blobterm-send:" + timestamp.encode("ascii") + b":" + body)
 _EXTENSION_SCHEMES = ("moz-extension://", "chrome-extension://")
 
 
@@ -44,8 +101,9 @@ def origin_allowed(origin: Optional[str]) -> bool:
 
 
 class _Handler(BaseHTTPRequestHandler):
-    server_version = "BlobTermBridge/1.1"
+    server_version = "BlobTermBridge/1.2"
     protocol_version = "HTTP/1.1"
+    timeout = 15  # seconds per socket operation (slow / stalled clients)
     bridge: "BlobTermBridge"  # injected per server via a subclass
 
     def log_message(self, format: str, *args) -> None:  # noqa: A002 - silence stderr spam
@@ -63,7 +121,8 @@ class _Handler(BaseHTTPRequestHandler):
             self.send_header("Access-Control-Allow-Origin", origin)
             self.send_header("Vary", "Origin")
             self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-            self.send_header("Access-Control-Allow-Headers", f"Content-Type, {CLIENT_HEADER}")
+            self.send_header("Access-Control-Allow-Headers",
+                             f"Content-Type, {CLIENT_HEADER}, {TIME_HEADER}, {SIGNATURE_HEADER}")
             self.send_header("Access-Control-Max-Age", "600")
 
     def _reply(self, status: int, payload: Optional[dict] = None) -> None:
@@ -88,26 +147,37 @@ class _Handler(BaseHTTPRequestHandler):
         return True
 
     # -- verbs -------------------------------------------------------------
+    def _client_ok(self) -> bool:
+        if not self.headers.get(CLIENT_HEADER):
+            self._reply(403, {"error": f"missing {CLIENT_HEADER} header"})
+            return False
+        return True
+
     def do_OPTIONS(self) -> None:  # noqa: N802
         if self._guard():
             self._reply(204)
 
     def do_GET(self) -> None:  # noqa: N802
-        if not self._guard():
+        if not self._guard() or not self._client_ok():
             return
-        if self.path.split("?")[0] == "/health":
-            self._reply(200, {"status": "ok", "app": "BlobTerm"})
-        else:
+        url = urlsplit(self.path)
+        if url.path != "/health":
             self._reply(404, {"error": "not found"})
+            return
+        reply = {"status": "ok", "app": "BlobTerm"}
+        challenge = (parse_qs(url.query).get("challenge") or [""])[0]
+        if challenge:
+            if not _HEX_RE.match(challenge):
+                self._reply(400, {"error": "challenge must be 16-128 hex characters"})
+                return
+            reply["proof"] = server_proof(self.bridge.token, challenge)
+        self._reply(200, reply)
 
     def do_POST(self) -> None:  # noqa: N802
-        if not self._guard():
+        if not self._guard() or not self._client_ok():
             return
         if self.path.split("?")[0] != "/send":
             self._reply(404, {"error": "not found"})
-            return
-        if not self.headers.get(CLIENT_HEADER):
-            self._reply(403, {"error": f"missing {CLIENT_HEADER} header"})
             return
         try:
             length = int(self.headers.get("Content-Length") or 0)
@@ -118,7 +188,17 @@ class _Handler(BaseHTTPRequestHandler):
             self._reply(413 if length > MAX_BODY else 400, {"error": "bad or missing body"})
             return
         try:
-            data = json.loads(self.rfile.read(length).decode("utf-8"))
+            raw = self.rfile.read(length)
+        except OSError:
+            self.close_connection = True
+            return
+        problem = self.bridge.check_signature(self.headers.get(TIME_HEADER, ""),
+                                              self.headers.get(SIGNATURE_HEADER, ""), raw)
+        if problem:
+            self._reply(401, {"error": problem})
+            return
+        try:
+            data = json.loads(raw.decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError):
             self._reply(400, {"error": "body must be JSON"})
             return
@@ -141,8 +221,11 @@ class BlobTermBridge(QObject):
     payload_received = Signal(str, str)  # code, action
 
     def __init__(self, host: str = DEFAULT_HOST, port: int = DEFAULT_PORT,
-                 parent: Optional[QObject] = None) -> None:
+                 parent: Optional[QObject] = None, token: Optional[str] = None) -> None:
         super().__init__(parent)
+        self.token = token or load_or_create_token()
+        self._seen: dict[str, float] = {}  # signature -> expiry (replay protection)
+        self._seen_lock = threading.Lock()
         self.host = host
         self._requested_port = port
         self._server: Optional[ThreadingHTTPServer] = None
@@ -152,6 +235,29 @@ class BlobTermBridge(QObject):
     @property
     def running(self) -> bool:
         return self._server is not None
+
+    def check_signature(self, timestamp: str, signature: str, body: bytes) -> Optional[str]:
+        """``None`` if the request is authentic, else a short reason."""
+        if not timestamp or not signature:
+            return "not paired: open the extension options and paste the BlobTerm pairing code"
+        try:
+            ts = int(timestamp)
+        except ValueError:
+            return "bad timestamp"
+        now = time.time()
+        if abs(now - ts) > MAX_CLOCK_SKEW:
+            return "request expired (check the system clock)"
+        expected = send_signature(self.token, timestamp, body)
+        if not hmac.compare_digest(expected, signature.lower()):
+            return "bad signature: the pairing code in the extension doesn't match"
+        with self._seen_lock:
+            for sig, expiry in list(self._seen.items()):
+                if expiry < now:
+                    del self._seen[sig]
+            if expected in self._seen:
+                return "replayed request"
+            self._seen[expected] = now + 2 * MAX_CLOCK_SKEW
+        return None
 
     @property
     def port(self) -> int:

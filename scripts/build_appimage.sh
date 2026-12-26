@@ -34,16 +34,47 @@ log "Installing build dependencies"
 "$PY" -m pip install -q -r requirements.txt pyinstaller
 
 # -- appimagetool --------------------------------------------------------------
+# Pinned release + checksum (GitHub's published digest for this asset), so a
+# compromised/changed download is never executed.
+APPIMAGETOOL_VERSION="1.9.1"
+APPIMAGETOOL_SHA256_x86_64="ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0"
+# The runtime is the first code executed when anyone starts the AppImage, so
+# pin it too (appimagetool would otherwise fetch the moving "continuous" build).
+RUNTIME_VERSION="20251108"
+RUNTIME_SHA256_x86_64="2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d"
+
+fetch_verified() {  # url dest sha256
+    local url="$1" dest="$2" sha="$3"
+    if [[ -f "$dest" ]] && echo "$sha  $dest" | sha256sum -c --quiet - 2>/dev/null; then
+        return 0
+    fi
+    log "Downloading $(basename "$dest")"
+    mkdir -p "$(dirname "$dest")"
+    curl -fsSL -o "$dest.part" "$url"
+    if ! echo "$sha  $dest.part" | sha256sum -c --quiet -; then
+        rm -f "$dest.part"
+        echo "Checksum mismatch for $url – refusing to use it" >&2
+        exit 1
+    fi
+    mv "$dest.part" "$dest"
+}
 APPIMAGETOOL="${APPIMAGETOOL:-$(command -v appimagetool || true)}"
 if [[ -z "$APPIMAGETOOL" ]]; then
-    APPIMAGETOOL="$ROOT/build/tools/appimagetool-${ARCH}.AppImage"
-    if [[ ! -x "$APPIMAGETOOL" ]]; then
-        log "Downloading appimagetool"
-        mkdir -p "$(dirname "$APPIMAGETOOL")"
-        curl -fsSL -o "$APPIMAGETOOL" \
-            "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-${ARCH}.AppImage"
-        chmod +x "$APPIMAGETOOL"
-    fi
+    sha_var="APPIMAGETOOL_SHA256_${ARCH}"
+    expected="${!sha_var:-}"
+    [[ -n "$expected" ]] || { echo "No pinned appimagetool checksum for $ARCH; set APPIMAGETOOL=/path/to/appimagetool" >&2; exit 1; }
+    APPIMAGETOOL="$ROOT/build/tools/appimagetool-${APPIMAGETOOL_VERSION}-${ARCH}.AppImage"
+    fetch_verified "https://github.com/AppImage/appimagetool/releases/download/${APPIMAGETOOL_VERSION}/appimagetool-${ARCH}.AppImage" \
+        "$APPIMAGETOOL" "$expected"
+    chmod +x "$APPIMAGETOOL"
+fi
+runtime_sha_var="RUNTIME_SHA256_${ARCH}"
+RUNTIME_FILE="${RUNTIME_FILE:-}"
+if [[ -z "$RUNTIME_FILE" ]]; then
+    [[ -n "${!runtime_sha_var:-}" ]] || { echo "No pinned runtime checksum for $ARCH; set RUNTIME_FILE=" >&2; exit 1; }
+    RUNTIME_FILE="$ROOT/build/tools/runtime-${RUNTIME_VERSION}-${ARCH}"
+    fetch_verified "https://github.com/AppImage/type2-runtime/releases/download/${RUNTIME_VERSION}/runtime-${ARCH}" \
+        "$RUNTIME_FILE" "${!runtime_sha_var}"
 fi
 
 # -- PyInstaller bundle -----------------------------------------------------------
@@ -99,7 +130,7 @@ chmod +x "$APPDIR/AppRun"
 log "Building AppImage"
 rm -f "$OUT"
 # --appimage-extract-and-run lets appimagetool run without FUSE (e.g. in containers).
-ARCH="$ARCH" "$APPIMAGETOOL" --appimage-extract-and-run --no-appstream "$APPDIR" "$OUT"
+ARCH="$ARCH" "$APPIMAGETOOL" --appimage-extract-and-run --no-appstream --runtime-file "$RUNTIME_FILE" "$APPDIR" "$OUT"
 
 log "Built $OUT (v$VERSION, $(du -h "$OUT" | cut -f1))"
 

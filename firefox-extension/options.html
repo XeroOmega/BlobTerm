@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Send to BlobTerm – settings</title>
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self'">
+  <style>
+    body { background: #11131f; color: #e2e8f0; font: 14px/1.5 system-ui, sans-serif; max-width: 640px; margin: 32px auto; padding: 0 16px; }
+    h1 { font-size: 20px; display: flex; align-items: center; gap: 10px; }
+    h1 img { width: 40px; height: 40px; border-radius: 8px; }
+    section { background: #181b2b; border: 1px solid #323957; border-radius: 10px; padding: 16px; margin: 16px 0; }
+    input { width: 100%; box-sizing: border-box; background: #11131f; color: #e2e8f0; border: 1px solid #323957; border-radius: 6px; padding: 8px; font: 13px monospace; }
+    button { background: #252a40; color: #e2e8f0; border: 1px solid #323957; border-radius: 6px; padding: 7px 14px; cursor: pointer; margin-top: 10px; margin-right: 6px; }
+    button:hover { background: #323957; }
+    button.primary { border-color: #2dd4bf; color: #2dd4bf; }
+    .status { margin-top: 10px; min-height: 1.5em; font-weight: 600; }
+    .ok { color: #2dd4bf; } .err { color: #ff6b7d; } .muted { color: #7c849c; }
+    code { background: #11131f; padding: 1px 5px; border-radius: 4px; }
+  </style>
+</head>
+<body>
+  <h1><img src="icons/icon-96.png" alt="">Send to BlobTerm</h1>
+
+  <section>
+    <strong>1. Pair with BlobTerm</strong>
+    <p class="muted">In BlobTerm, click <code>🦊 Pair Firefox</code>, copy the pairing code and paste it here.
+      Only a BlobTerm that knows this code is accepted, and BlobTerm only accepts requests signed with it.</p>
+    <input id="token" type="password" autocomplete="off" spellcheck="false" placeholder="64-character pairing code">
+    <button id="save" class="primary">Save &amp; test</button>
+    <button id="show">Show</button>
+    <button id="clear">Forget</button>
+    <div id="pairStatus" class="status"></div>
+  </section>
+
+  <section>
+    <strong>2. Allow the extension on web pages</strong>
+    <p class="muted">Needed for the 📥 / ▶ buttons above code blocks and for reaching BlobTerm on
+      <code>127.0.0.1:47321</code>. Firefox may ask you to confirm.</p>
+    <button id="grant">Grant permissions</button>
+    <div id="permStatus" class="status"></div>
+  </section>
+
+  <section class="muted">
+    ▶ <em>Run</em> never executes silently: BlobTerm shows the exact text (including anything that was
+    hidden on the page) and asks before running it.
+  </section>
+  <script src="options.js"></script>
+</body>
+</html>

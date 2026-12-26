@@ -8,15 +8,19 @@ import select
 import shutil
 import signal
 import struct
+import threading
 import subprocess
 import termios
 import time
 import warnings
 from typing import Optional
 
-from PySide6.QtCore import QObject, QThread, Signal
+from PySide6.QtCore import QObject, QSocketNotifier, QThread, QTimer, Signal
 
 from .shell_init import ShellLaunch, write_shell_init
+
+
+MAX_PENDING_CHUNKS = 16  # backpressure: chunks emitted but not yet handled by the GUI
 
 
 class _ReaderThread(QThread):
@@ -27,6 +31,8 @@ class _ReaderThread(QThread):
         super().__init__(parent)
         self._fd = fd
         self._wake_fd = wake_fd
+        self.credits = threading.Semaphore(MAX_PENDING_CHUNKS)
+        self.stopping = threading.Event()
 
     def run(self) -> None:
         while True:
@@ -46,6 +52,11 @@ class _ReaderThread(QThread):
                 break
             if not chunk:
                 break
+            # Wait until the GUI has caught up, so a flood of output (``yes``)
+            # can't grow the event queue without bound or starve Ctrl+C.
+            while not self.credits.acquire(timeout=0.1):
+                if self.stopping.is_set():
+                    return
             self.data.emit(chunk)
         self.eof.emit()
 
@@ -80,6 +91,11 @@ class PtyEngine(QObject):
         self._launch: Optional[ShellLaunch] = None
         self._stopping = False
         self._proc: Optional[subprocess.Popen] = None
+        self._pidfd: Optional[int] = None
+        self._exit_notifier: Optional[QSocketNotifier] = None
+        self._exit_status: Optional[int] = None
+        self._exit_reported = False
+        self.nonce: Optional[str] = None
 
     # -- lifecycle --------------------------------------------------------
     @property
@@ -116,13 +132,35 @@ class PtyEngine(QObject):
         # ---- parent ----
         os.close(slave)
         self._pid, self._fd = pid, master
+        self.nonce = self._launch.nonce
         self._stopping = False
+        self._exit_status = None
+        self._exit_reported = False
         self._wake_r, self._wake_w = os.pipe()
         self._reader = _ReaderThread(master, self._wake_r)
-        self._reader.data.connect(self.data_received)
+        self._reader.data.connect(self._on_data)
         self._reader.eof.connect(self._on_eof)
         self._reader.start()
+        self._watch_child(pid)
         self.started.emit()
+
+    def _watch_child(self, pid: int) -> None:
+        """Notice the shell exiting even if a background job keeps the PTY open."""
+        try:
+            self._pidfd = os.pidfd_open(pid)
+        except (AttributeError, OSError):
+            self._pidfd = None
+            return
+        self._exit_notifier = QSocketNotifier(self._pidfd, QSocketNotifier.Type.Read, self)
+        self._exit_notifier.activated.connect(self._on_child_exit)
+
+    def _on_data(self, chunk: bytes) -> None:
+        reader = self.sender()
+        try:
+            self.data_received.emit(chunk)
+        finally:
+            if isinstance(reader, _ReaderThread):
+                reader.credits.release()
 
     def _spawn(self, argv: list[str], env: dict, cwd: str, slave: int) -> Optional[int]:
         """Start *argv* as session leader with *slave* as controlling tty."""
@@ -239,18 +277,33 @@ class PtyEngine(QObject):
         except OSError:
             pass
 
+    def _on_child_exit(self) -> None:
+        if self._exit_notifier is not None:
+            self._exit_notifier.setEnabled(False)
+        if self._stopping or self._pid is None:
+            return
+        self._exit_status = self._reap(self._pid, block_timeout=0.5)
+        # Give the reader a moment to deliver the shell's last output.
+        QTimer.singleShot(150, self._finish_exit)
+
     def _on_eof(self) -> None:
         if self._stopping or self._pid is None:
             return
-        pid = self._pid
-        status = self._reap(pid, block_timeout=2.0)
+        if self._exit_status is None:
+            status = self._reap(self._pid, block_timeout=0.0 if self._pidfd is not None else 2.0)
+            if status is None:
+                return  # still running (e.g. it closed its tty); the pidfd will fire
+            self._exit_status = status
+        self._finish_exit()
+
+    def _finish_exit(self) -> None:
+        if self._exit_reported or self._stopping or self._pid is None:
+            return
+        self._exit_reported = True
+        status = self._exit_status
         self._pid = None
         self._release()
-        if status is None:
-            code = -1
-        else:
-            code = os.waitstatus_to_exitcode(status)
-        self.shell_exited.emit(code)
+        self.shell_exited.emit(-1 if status is None else os.waitstatus_to_exitcode(status))
 
     @staticmethod
     def _reap(pid: int, block_timeout: float) -> Optional[int]:
@@ -268,6 +321,7 @@ class PtyEngine(QObject):
 
     def _stop_reader(self) -> None:
         if self._reader is not None:
+            self._reader.stopping.set()
             if self._wake_w is not None:
                 try:
                     os.write(self._wake_w, b"x")
@@ -286,7 +340,11 @@ class PtyEngine(QObject):
                 pass
             self._reader.deleteLater()
         self._reader = None
-        for name in ("_fd", "_wake_r", "_wake_w"):
+        if self._exit_notifier is not None:
+            self._exit_notifier.setEnabled(False)
+            self._exit_notifier.deleteLater()
+            self._exit_notifier = None
+        for name in ("_fd", "_wake_r", "_wake_w", "_pidfd"):
             fd = getattr(self, name)
             if fd is not None:
                 try:

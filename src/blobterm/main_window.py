@@ -20,12 +20,13 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from blobterm import dialogs
 from blobterm.blob_manager import BlobManager
 from blobterm.fallback.raw_view import RawView
 from blobterm.history import HistoryStore
-from blobterm.ipc_server import BlobTermBridge
+from blobterm.ipc_server import BlobTermBridge, default_token_path
 from blobterm.osc_parser import OscParser
-from blobterm.paste_guard import PasteGuard
+from blobterm.paste_guard import PasteGuard, sanitize
 from blobterm.pty_engine import PtyEngine
 from blobterm.shortcuts import ShortcutHandler
 from blobterm.theme import mono_font
@@ -44,6 +45,9 @@ class BlobTermWindow(QMainWindow):
         self._busy = False
         self._shell_ready = False
         self._queued: list[str] = []
+        self._integration = True  # shell reports OSC 133 marks
+        #: Hook used for "run" requests from the browser (replaced in tests).
+        self.confirm_bridge_run = lambda code: dialogs.confirm_run(self, code, self.cwd)
 
         self.pty = PtyEngine(shell=shell, cwd=self.cwd, parent=self)
         self.paste_guard = PasteGuard(shell or os.environ.get("SHELL", "/bin/bash"))
@@ -72,7 +76,8 @@ class BlobTermWindow(QMainWindow):
         self.banner = QFrame()
         self.banner.setObjectName("Banner")
         b_lay = QHBoxLayout(self.banner)
-        self.banner_label = QLabel("Shell exited.")
+        self.banner_label = dialogs.plain_label("Shell exited.")
+        self.banner_label.setWordWrap(True)
         self.restart_btn = QPushButton("↻ Restart Shell")
         self.restart_btn.clicked.connect(self.restart_shell)
         b_lay.addWidget(self.banner_label)
@@ -84,19 +89,24 @@ class BlobTermWindow(QMainWindow):
         top = QHBoxLayout()
         title = QLabel("BlobTerm")
         title.setObjectName("Title")
+        title.setTextFormat(Qt.TextFormat.PlainText)
         legend = QLabel("<span style='color:#e05263'>■ input</span>&nbsp;&nbsp;"
                         "<span style='color:#2dd4bf'>■ output</span>")
-        self.status = QLabel("")
+        legend.setTextFormat(Qt.TextFormat.RichText)  # fixed text, no user data
+        self.status = dialogs.plain_label("")
         self.status.setObjectName("Status")
         self.paste_btn = QPushButton("📄 Paste to File  (Ctrl+B)")
         self.clear_btn = QPushButton("🧹 Clear  (Ctrl+L)")
         self.restart_top_btn = QPushButton("↻ Restart")
-        for b in (self.paste_btn, self.clear_btn, self.restart_top_btn):
+        self.pair_btn = QPushButton("🦊 Pair Firefox")
+        self.pair_btn.setToolTip("Show the pairing code for the Send to BlobTerm extension")
+        for b in (self.paste_btn, self.clear_btn, self.restart_top_btn, self.pair_btn):
             b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         top.addWidget(title)
         top.addWidget(legend)
         top.addSpacing(16)
         top.addWidget(self.status, 1)
+        top.addWidget(self.pair_btn)
         top.addWidget(self.paste_btn)
         top.addWidget(self.clear_btn)
         top.addWidget(self.restart_top_btn)
@@ -126,12 +136,19 @@ class BlobTermWindow(QMainWindow):
         self._status_timer.setSingleShot(True)
         self._status_timer.timeout.connect(lambda: self.status.setText(""))
 
+        self._ready_timer = QTimer(self)
+        self._ready_timer.setSingleShot(True)
+        self._ready_timer.setInterval(8000)
+        self._ready_timer.timeout.connect(self._on_integration_timeout)
+
     def _wire(self) -> None:
         self.input_bar.command_executed.connect(self.submit)
         self.manager.rerun_requested.connect(self.run_command)
         self.manager.load_requested.connect(self.input_bar.set_text)
         self.paste_btn.clicked.connect(self.shortcuts.paste_blob_to_file)
         self.clear_btn.clicked.connect(self.clear_feed)
+        self.pair_btn.clicked.connect(self.show_pairing)
+        self.input_bar.notice.connect(self.flash)
         self.restart_top_btn.clicked.connect(self.restart_shell)
         self.shortcuts.clear_requested.connect(self.clear_feed)
         self.shortcuts.message.connect(self.flash)
@@ -151,21 +168,37 @@ class BlobTermWindow(QMainWindow):
         self.parser.cwd_changed.connect(self._on_cwd_changed)
         self.parser.alt_screen_changed.connect(self._on_alt_screen)
         self.parser.alt_data.connect(self.raw_view.feed_bytes)
-        self.parser.clear_requested.connect(self.feed.clear)
+        self.parser.clear_requested.connect(self._on_output_clear)
 
         self.raw_view.key_bytes.connect(self.pty.write)
         self.raw_view.size_changed.connect(self._on_raw_resized)
 
     # -- shell lifecycle -----------------------------------------------------
     def start_shell(self) -> None:
-        self.parser.reset()
         self._shell_ready = False
+        self._integration = True
         self._sync_pty_size()
         self.pty.start()
+        # Only marks carrying this session's secret are trusted.
+        self.parser.reset(self.pty.nonce)
         if self.pty.running:
             self.banner.hide()
             self.flash(f"{self.pty.shell_name} started")
+            self._ready_timer.start()
         self.input_bar.focus()
+
+    def _on_integration_timeout(self) -> None:
+        """No prompt marks arrived: a prompt theme or rc file broke the hooks."""
+        if self._shell_ready or not self.pty.running:
+            return
+        self._integration = False
+        self._shell_ready = True
+        self.banner_label.setText(
+            "⚠ Shell integration not detected (no prompt marks). Something in your shell "
+            "config (prompt theme, PROMPT_COMMAND, exec) overrides BlobTerm's hooks. Commands "
+            "still run, but output isn't split into blobs and exit codes aren't shown.")
+        self.banner.show()
+        self._flush_queue()
 
     def restart_shell(self) -> None:
         self.manager.abandon()
@@ -193,7 +226,14 @@ class BlobTermWindow(QMainWindow):
     def submit(self, text: str) -> None:
         """Input box Enter: stdin for a running program, else a new command."""
         if self._busy:
-            self.pty.write(text.replace("\r\n", "\n").encode("utf-8") + b"\n")
+            data = text.replace("\r\n", "\n").encode("utf-8")
+            if any(len(line) > 4095 for line in data.split(b"\n")):
+                # Canonical tty mode silently drops everything past 4095 bytes per line.
+                self.input_bar.set_text(text)
+                self.flash("Line too long for terminal input (max 4095 bytes) – "
+                           "save it to a file with Ctrl+B and redirect it instead", 8000)
+                return
+            self.pty.write(data + b"\n")
             return
         self.run_command(text)
 
@@ -217,15 +257,28 @@ class BlobTermWindow(QMainWindow):
             self.history.error = None
         prepared = self.paste_guard.prepare(cmd)
         self._pending_script = prepared.temp_script_path
-        self._set_busy(True)
+        if self._integration:
+            self._set_busy(True)
+        else:
+            # Without prompt marks we can't tell when it ends: never lock the input.
+            self.manager.on_output_started()
+            # We won't learn when it finishes; PasteGuard deletes it on exit.
+            self._pending_script = None
         self.pty.write(prepared.pty_bytes)
 
     def _on_prompt_ready(self) -> None:
         if not self._shell_ready:
             self.pty.discard_init_files()
+        self._ready_timer.stop()
+        if not self._integration:
+            self._integration = True
+            self.banner.hide()
         self._shell_ready = True
         if self._busy:  # prompt came back without a D mark (e.g. Ctrl+C at PS2)
             self._on_command_finished(130, False)
+        self._flush_queue()
+
+    def _flush_queue(self) -> None:
         if self._queued:
             cmds, self._queued = self._queued, []
             self.run_command(cmds[0])
@@ -250,13 +303,24 @@ class BlobTermWindow(QMainWindow):
     def _on_bridge_payload(self, code: str, action: str) -> None:
         code = code.replace("\r\n", "\n")
         if action == "load":
-            self.input_bar.set_text(code)
+            clean, removed = sanitize(code)
+            self.input_bar.set_text(clean)
             self._bring_to_front()
-            self.flash("📥 Loaded blob from Firefox")
+            self.flash("📥 Loaded blob from Firefox" +
+                       (f" (removed {removed} hidden control characters)" if removed else ""))
         elif action == "run":
             self._bring_to_front()
+            # The page controls this text (hidden spans, swapped content…):
+            # always show exactly what will run and let the user decide.
+            choice = self.confirm_bridge_run(code)
+            if choice == dialogs.LOAD:
+                self._on_bridge_payload(code, "load")
+                return
+            if choice != dialogs.RUN:
+                self.flash("Firefox blob not run")
+                return
             if self._busy:
-                self.input_bar.set_text(code)
+                self.input_bar.set_text(sanitize(code)[0])
                 self.flash("A command is still running – Firefox blob loaded into the input instead")
                 return
             self.run_command(code)  # PasteGuard stages multi-line / large blobs
@@ -329,6 +393,19 @@ class BlobTermWindow(QMainWindow):
     def clear_feed(self) -> None:
         self.feed.clear()
 
+    _CLEAR_COMMANDS = {"clear", "reset", "tput clear", "tput reset", "cls"}
+
+    def _on_output_clear(self) -> None:
+        """Only an explicit ``clear`` wipes the feed – not any program's output."""
+        cmd = self.manager.current_command
+        if cmd is not None and cmd.strip() in self._CLEAR_COMMANDS:
+            self.feed.clear()
+
+    def show_pairing(self) -> None:
+        status = (f"Bridge listening on 127.0.0.1:{self.bridge.port}" if self.bridge.running
+                  else f"Bridge is OFF: {self.bridge.error}")
+        dialogs.PairDialog(self.bridge.token, default_token_path(), status, self).exec()
+
     def flash(self, text: str, ms: int = 4000) -> None:
         self.status.setText(text)
         self._status_timer.start(ms)
@@ -338,6 +415,7 @@ class BlobTermWindow(QMainWindow):
         app = QApplication.instance()
         if app is not None:
             app.removeEventFilter(self.shortcuts)
+        self._ready_timer.stop()
         self.bridge.stop()
         self.pty.stop()
         self.paste_guard.cleanup_all()

@@ -34,6 +34,10 @@ class BlobManager(QObject):
         return self._input is not None
 
     @property
+    def current_command(self) -> Optional[str]:
+        return self._input.text() if self._input is not None else None
+
+    @property
     def active_output(self) -> Optional[BlobCard]:
         return self._output
 
@@ -87,7 +91,9 @@ class BlobManager(QObject):
             return
         if self._output is None:
             self._pending.extend(chunk)
-            if not strip_ansi(bytes(self._pending)).strip():
+            # Only the new chunk needs checking (re-scanning the whole buffer
+            # was quadratic for long runs of blank output).
+            if not strip_ansi(chunk).strip() and len(self._pending) < 64 * 1024:
                 return  # only escapes / whitespace so far: don't create a card yet
             card = BlobCard(BlockModel.for_output(self._cwd))
             self.feed.add_card(card)

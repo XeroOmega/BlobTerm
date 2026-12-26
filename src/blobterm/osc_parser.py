@@ -19,6 +19,7 @@ Escape sequences split across reads are carried over to the next ``feed``.
 
 from __future__ import annotations
 
+import hmac
 from typing import Optional
 from urllib.parse import unquote, urlparse
 
@@ -29,7 +30,8 @@ from .ansi import sequence_end
 PRE, PROMPT, INPUT, OUTPUT, IDLE = "pre", "prompt", "input", "output", "idle"
 
 _ALT_MODES = {b"?1049", b"?1047", b"?47"}
-_MAX_CARRY = 64 * 1024
+_MAX_CARRY = 4096          # longest incomplete escape sequence we wait for
+_MAX_INPUT_BUF = 64 * 1024
 
 Event = tuple
 
@@ -37,14 +39,17 @@ Event = tuple
 class StreamParser:
     """Incremental OSC 133 / alt-screen aware splitter."""
 
-    def __init__(self) -> None:
+    def __init__(self, nonce: Optional[str] = None) -> None:
+        #: Per-session secret every shell mark must carry (``bt=<nonce>``).
+        #: ``None`` accepts unauthenticated marks (tests / foreign shells).
+        self.nonce = nonce
         self.state = PRE
         self.alt_screen = False
         self._carry = b""
         self._input_buf = bytearray()  # echo (+ parse errors) after the prompt
 
-    def reset(self) -> None:
-        self.__init__()
+    def reset(self, nonce: Optional[str] = None) -> None:
+        self.__init__(nonce)
 
     # -- public -----------------------------------------------------------
     def feed(self, data: bytes) -> list[Event]:
@@ -90,9 +95,10 @@ class StreamParser:
                 return True
             if body.startswith(b"7;"):
                 flush()
-                path = self._parse_osc7(body[2:].decode("utf-8", "replace"))
-                if path:
-                    events.append(("cwd", path))
+                if self.nonce is None:  # authenticated sessions report cwd in the D mark
+                    path = self._parse_osc7(body[2:].decode("utf-8", "replace"))
+                    if path:
+                        events.append(("cwd", path))
                 return True
             return False
         if seq.startswith(b"\x1b[") and seq[-1:] in (b"h", b"l"):
@@ -113,8 +119,27 @@ class StreamParser:
             return True
         return False
 
+    def _authentic(self, fields: dict) -> bool:
+        if self.nonce is None:
+            return True
+        return hmac.compare_digest(fields.get("bt", ""), self.nonce)
+
+    def _end_alt_screen(self, events: list[Event]) -> None:
+        """A real prompt means the full-screen program is gone (even if it
+        crashed without restoring the normal screen)."""
+        if self.alt_screen:
+            self.alt_screen = False
+            events.append(("alt", False))
+
     def _handle_osc133(self, payload: str, events: list[Event]) -> None:
-        mark, _, rest = payload.partition(";")
+        parts = payload.split(";")
+        mark = parts[0]
+        fields = dict(p.split("=", 1) for p in parts[1:] if "=" in p)
+        positional = [p for p in parts[1:] if "=" not in p]
+        if not self._authentic(fields):
+            return  # forged by program output: drop it
+        if mark in ("A", "D"):
+            self._end_alt_screen(events)
         if mark == "A":
             self.state = PROMPT
             self._input_buf.clear()
@@ -129,9 +154,12 @@ class StreamParser:
             events.append(("output_start",))
         elif mark == "D":
             try:
-                rc = int(rest.split(";")[0]) if rest else 0
+                rc = int(positional[0]) if positional else 0
             except ValueError:
                 rc = -1
+            cwd = unquote(fields.get("cwd", ""))
+            if cwd.startswith("/"):
+                events.append(("cwd", cwd))
             was_running = self.state == OUTPUT
             if self.state == INPUT:
                 # No C mark: the shell rejected the line (e.g. syntax error).
@@ -158,7 +186,7 @@ class StreamParser:
             events.append(("output", chunk))
         elif self.state in (PRE, IDLE):
             events.append(("unframed", chunk))
-        elif self.state == INPUT and len(self._input_buf) < _MAX_CARRY:
+        elif self.state == INPUT and len(self._input_buf) < _MAX_INPUT_BUF:
             self._input_buf.extend(chunk)
         # PROMPT text (and INPUT echo once C arrives) is dropped.
 
@@ -194,8 +222,8 @@ class OscParser(QObject):
     def state(self) -> str:
         return self.core.state
 
-    def reset(self) -> None:
-        self.core.reset()
+    def reset(self, nonce: Optional[str] = None) -> None:
+        self.core.reset(nonce)
 
     def feed(self, data: bytes) -> None:
         for ev in self.core.feed(bytes(data)):

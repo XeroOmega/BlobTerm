@@ -168,6 +168,8 @@ class BlobCard(QFrame):
         self.time_label.setObjectName("CardMeta")
         self.badge = QLabel()
         self.badge.setObjectName("Badge")
+        for label in (self.kind_label, self.cwd_label, self.time_label, self.badge):
+            label.setTextFormat(Qt.TextFormat.PlainText)  # cwd comes from the shell
         header.addWidget(self.kind_label)
         header.addWidget(self.cwd_label)
         header.addWidget(self.time_label)

@@ -122,27 +122,44 @@ class ShortcutHandler(QObject):
             self.message.emit("Clipboard is empty – nothing to save")
             return
         default_name = f"blob_{datetime.now():%Y%m%d_%H%M%S}.txt"
-        filename, ok = QInputDialog.getText(
-            parent, "Paste Blob to File",
-            f"Save {len(text):,} chars ({text.count(chr(10)) + 1} lines) to a file in\n{self.cwd}:",
-            text=default_name,
-        )
-        filename = filename.strip()
-        if not ok or not filename:
+        dlg = QInputDialog(parent)
+        dlg.setWindowTitle("Paste Blob to File")
+        dlg.setLabelText(f"Save {len(text):,} chars ({text.count(chr(10)) + 1} lines) to a file in\n{self.cwd}:")
+        dlg.setTextValue(default_name)
+        for label in dlg.findChildren(QLabel):
+            label.setTextFormat(Qt.TextFormat.PlainText)  # cwd may contain "<…>"
+        if dlg.exec() != QInputDialog.DialogCode.Accepted:
+            return
+        filename = dlg.textValue().strip()
+        if not filename:
             return
         target = os.path.expanduser(filename)
         if not os.path.isabs(target):
             target = os.path.join(self.cwd, target)
-        if os.path.exists(target):
-            answer = QMessageBox.question(parent, "Overwrite?", f"{target} exists. Overwrite it?")
-            if answer != QMessageBox.StandardButton.Yes:
+        if os.path.islink(target):
+            _message(parent, QMessageBox.Icon.Warning, "Not saved",
+                     f"{target} is a symbolic link – choose another name.")
+            return
+        if os.path.lexists(target):
+            if _message(parent, QMessageBox.Icon.Question, "Overwrite?", f"{target} exists. Overwrite it?",
+                        QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No) \
+                    != QMessageBox.StandardButton.Yes:
                 return
         try:
             os.makedirs(os.path.dirname(target) or ".", exist_ok=True)
-            with open(target, "w", encoding="utf-8", newline="") as f:
+            fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o644)
+            with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
                 f.write(text.replace("\r\n", "\n"))
         except OSError as exc:
-            QMessageBox.warning(parent, "Save failed", str(exc))
+            _message(parent, QMessageBox.Icon.Warning, "Save failed", str(exc))
             return
         self.input_bar.insert_text(filename)
         self.paste_file_saved.emit(target, len(text))
+
+
+def _message(parent, icon, title: str, text: str,
+             buttons=QMessageBox.StandardButton.Ok) -> QMessageBox.StandardButton:
+    """QMessageBox that shows *text* literally (file names may contain HTML)."""
+    box = QMessageBox(icon, title, text, buttons, parent)
+    box.setTextFormat(Qt.TextFormat.PlainText)
+    return QMessageBox.StandardButton(box.exec())

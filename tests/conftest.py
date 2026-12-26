@@ -5,6 +5,8 @@ import tempfile  # noqa: E402
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ["BLOBTERM_HISTFILE"] = os.path.join(tempfile.mkdtemp(prefix="blobterm_test_hist_"), "history.jsonl.gz")
+# Never read or create the real pairing token / config from tests.
+os.environ["XDG_CONFIG_HOME"] = tempfile.mkdtemp(prefix="blobterm_test_cfg_")
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
 import pytest  # noqa: E402

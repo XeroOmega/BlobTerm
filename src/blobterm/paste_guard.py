@@ -8,8 +8,14 @@ command is sent:
 
 * ``source <script>`` – default, so ``cd``/``export`` keep affecting the
   interactive shell exactly as if the text had been typed;
-* ``bash <script>`` / ``zsh <script>`` – if the blob calls ``exit`` or
-  ``set -e``, which would otherwise kill the interactive shell.
+* ``bash <script>`` / ``zsh <script>`` – if the blob would otherwise kill
+  or hijack the interactive shell (``exit``, ``logout``, ``exec``,
+  ``set -e`` / ``set -o errexit``, ``kill $$``).
+
+:func:`sanitize` removes control and bidirectional-override characters from
+text that came from outside (clipboard, browser), which could otherwise act
+as keystrokes for readline (``^D`` exits, ``^X^E`` runs an editor …) or make
+the input box display something different from what runs ("Trojan Source").
 """
 
 from __future__ import annotations
@@ -22,7 +28,43 @@ from dataclasses import dataclass
 from typing import Optional
 
 SAFE_PTY_BYTES = 1024
-_DANGEROUS_RE = re.compile(r"(^|[\s;&|(])(exit|set\s+-[a-zA-Z]*e[a-zA-Z]*)\b", re.MULTILINE)
+
+# Commands at "command position" (line start or after ; & | ( { then do else ...).
+_CMD_POS = r"(?:^|[;&|({]|\b(?:then|do|else|elif)\b)\s*"
+_DANGEROUS_RE = re.compile(
+    _CMD_POS + r"(?:"
+    r"(?:exit|logout|exec)\b"
+    r"|set\s+(?:-[a-zA-Z]*e[a-zA-Z]*\b|-o\s+errexit\b|.*\s-o\s+errexit\b)"
+    r"|shopt\s+-s?o\s+errexit\b"
+    r"|kill\b[^\n;&|]*\$\$"
+    r")",
+    re.MULTILINE,
+)
+_COMMENT_RE = re.compile(r"(?:^|(?<=\s))#.*$", re.MULTILINE)
+
+# C0 controls except TAB/LF, DEL, C1 controls, bidi embeddings/overrides/isolates.
+_UNSAFE_CHARS_RE = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069\u200e\u200f\u061c]")
+
+
+def sanitize(text: str) -> tuple[str, int]:
+    """Return ``(clean_text, removed_count)``; CR/CRLF become LF first."""
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    clean, n = _UNSAFE_CHARS_RE.subn("", text)
+    return clean, n
+
+
+def visible_controls(text: str) -> str:
+    """Make control / bidi characters visible, e.g. for a confirmation dialog."""
+    def show(m: re.Match) -> str:
+        c = ord(m.group(0))
+        if c < 0x20:
+            return chr(0x2400 + c)  # ␀ ␁ … control pictures
+        return f"⟦U+{c:04X}⟧"
+    return _UNSAFE_CHARS_RE.sub(show, text)
+
+
+def is_dangerous(text: str) -> bool:
+    return bool(_DANGEROUS_RE.search(_COMMENT_RE.sub("", text)))
 
 
 @dataclass
@@ -46,7 +88,9 @@ class PasteGuard:
         return self._dir
 
     def needs_staging(self, text: str) -> bool:
-        return "\n" in text or "\r" in text or len(text.encode("utf-8")) > SAFE_PTY_BYTES
+        # Anything that isn't plain single-line text never goes through readline.
+        return ("\n" in text or "\r" in text or len(text.encode("utf-8")) > SAFE_PTY_BYTES
+                or bool(_UNSAFE_CHARS_RE.search(text)))
 
     def prepare(self, raw: str) -> PreparedCommand:
         cleaned = raw.replace("\r\n", "\n").replace("\r", "\n").strip("\n")
@@ -60,7 +104,7 @@ class PasteGuard:
             f.write(cleaned.encode("utf-8") + b"\n")
         os.chmod(path, 0o600)
         self._active.add(path)
-        if _DANGEROUS_RE.search(cleaned):
+        if is_dangerous(cleaned):
             runner = "zsh" if "zsh" in self.shell_name else "bash"
         else:
             runner = "source"

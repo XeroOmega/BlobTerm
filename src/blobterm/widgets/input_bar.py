@@ -17,20 +17,24 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from blobterm.paste_guard import sanitize
 from blobterm.theme import mono_font
 
 MAX_EDITOR_LINES = 10
 
 
-def normalize_paste(text: str) -> str:
-    """Line endings from web/AI UIs -> ``\n``; non-breaking spaces -> spaces."""
-    return text.replace("\r\n", "\n").replace("\r", "\n").replace("\u00a0", " ")
+def normalize_paste(text: str) -> tuple[str, int]:
+    """Clean pasted text: line endings -> ``\n``, NBSP -> space, and control /
+    bidi-override characters removed (they could act as readline keystrokes
+    or disguise what runs).  Returns ``(text, removed_count)``."""
+    return sanitize(text.replace("\u00a0", " "))
 
 
 class _Editor(QPlainTextEdit):
     submitted = Signal()
     history_prev = Signal()
     history_next = Signal()
+    pasted_unsafe = Signal(int)
 
     def keyPressEvent(self, e: QKeyEvent) -> None:  # noqa: N802
         key, mods = e.key(), e.modifiers()
@@ -52,7 +56,10 @@ class _Editor(QPlainTextEdit):
     def insertFromMimeData(self, source) -> None:  # noqa: N802
         # Paste as plain text and normalise line endings from web/AI UIs.
         if source.hasText():
-            self.insertPlainText(normalize_paste(source.text()))
+            text, removed = normalize_paste(source.text())
+            self.insertPlainText(text)
+            if removed:
+                self.pasted_unsafe.emit(removed)
         else:
             super().insertFromMimeData(source)
 
@@ -61,6 +68,7 @@ class InputBar(QFrame):
     """Command entry.  Emits :attr:`command_executed` with the full text."""
 
     command_executed = Signal(str)
+    notice = Signal(str)
 
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
@@ -83,6 +91,8 @@ class InputBar(QFrame):
         self.mode_label = QLabel()
         self.mode_label.setObjectName("ModeBadge")
         self.lines_label = QLabel()
+        for label in (self.cwd_label, self.mode_label, self.lines_label):
+            label.setTextFormat(Qt.TextFormat.PlainText)  # cwd is untrusted
         self.lines_label.setObjectName("Hint")
         top.addWidget(self.cwd_label)
         top.addWidget(self.mode_label)
@@ -100,6 +110,7 @@ class InputBar(QFrame):
         self.editor.history_prev.connect(self._history_prev)
         self.editor.history_next.connect(self._history_next)
         self.editor.textChanged.connect(self._update_height)
+        self.editor.pasted_unsafe.connect(self._report_removed)
         self.paste_btn = QPushButton("📋 Paste")
         self.paste_btn.setObjectName("PasteButton")
         self.paste_btn.setToolTip("Paste the clipboard into the input box (Ctrl+V)")
@@ -146,9 +157,15 @@ class InputBar(QFrame):
         if not text:
             self._update_paste_button()
             return
-        self.editor.insertPlainText(normalize_paste(text))
+        clean, removed = normalize_paste(text)
+        self.editor.insertPlainText(clean)
+        self._report_removed(removed)
         self.editor.ensureCursorVisible()
         self.editor.setFocus()
+
+    def _report_removed(self, removed: int) -> None:
+        if removed:
+            self.notice.emit(f"⚠ Removed {removed} hidden control/bidi character(s) from the pasted text")
 
     def _update_paste_button(self) -> None:
         has_text = bool(QApplication.clipboard().text())

@@ -1,9 +1,10 @@
 "use strict";
 
 // Adds "Load / Run in BlobTerm" buttons above every <pre> code block.
-// UI lives in a closed shadow root so page CSS can't restyle it and page
-// scripts can't reach the buttons; synthetic (script-generated) clicks are
-// ignored so a page can never trigger "Run" by itself.
+// UI lives in a closed shadow root on a plain <div> (a page-defined custom
+// element could otherwise grab the root), so page scripts can't reach the
+// buttons; synthetic (script-generated) clicks are ignored.  The page still
+// controls the code text itself, which is why BlobTerm asks before running.
 (() => {
   if (window.__blobtermInjected) return;
   window.__blobtermInjected = true;
@@ -11,7 +12,8 @@
   const bars = new WeakMap(); // <pre> -> host element
 
   const CSS = `
-    :host { all: initial; display: block; }
+    :host { all: initial !important; display: block !important; position: static !important;
+            opacity: 1 !important; transform: none !important; z-index: auto !important; }
     .bar {
       display: flex; gap: 6px; align-items: center; justify-content: flex-end;
       margin: 6px 0 4px; font: 600 12px/1 system-ui, -apple-system, "Segoe UI", sans-serif;
@@ -90,7 +92,7 @@
     const existing = bars.get(pre);
     if (existing && existing.isConnected) return;
     if (!pre.parentNode || pre.isContentEditable || pre.closest("[contenteditable='true']")) return;
-    const host = document.createElement("blobterm-bar");
+    const host = document.createElement("div");
     const shadow = host.attachShadow({ mode: "closed" });
     const style = document.createElement("style");
     style.textContent = CSS;
@@ -98,6 +100,7 @@
     bar.className = "bar";
     makeButton(bar, "load", "📥 Load in BlobTerm", pre, "load");
     makeButton(bar, "run", "▶ Run in BlobTerm", pre, "run");
+    bar.lastChild.title = "BlobTerm shows the exact text and asks before running it";
     shadow.append(style, bar);
     pre.parentNode.insertBefore(host, pre);
     bars.set(pre, host);
@@ -119,13 +122,14 @@
 
   // -- toast for context-menu results ------------------------------------
   let toastHost = null;
+  let toastShadow = null;
   function toast(text, ok) {
     if (!toastHost || !toastHost.isConnected) {
-      toastHost = document.createElement("blobterm-toast");
-      toastHost.__shadow = toastHost.attachShadow({ mode: "closed" });
+      toastHost = document.createElement("div");
+      toastShadow = toastHost.attachShadow({ mode: "closed" });
       (document.body || document.documentElement).appendChild(toastHost);
     }
-    const shadow = toastHost.__shadow;
+    const shadow = toastShadow;
     shadow.replaceChildren();
     const style = document.createElement("style");
     style.textContent = CSS;

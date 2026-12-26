@@ -1,27 +1,79 @@
 "use strict";
 
 // Talks to BlobTerm's localhost bridge (src/blobterm/ipc_server.py).
-const BRIDGE_URL = "http://127.0.0.1:47321/send";
+//
+// Every request is authenticated with the pairing code shown by BlobTerm's
+// "🦊 Pair Firefox" button.  The code itself is never sent:
+//   1. GET /health?challenge=<random>  -> BlobTerm must answer with
+//      HMAC(code, "blobterm-server:" + challenge), proving it is the real,
+//      paired BlobTerm (not another program squatting on the port);
+//   2. POST /send with X-BlobTerm-Signature = HMAC(code, "blobterm-send:" + time + ":" + body).
+const BASE_URL = "http://127.0.0.1:47321";
 const ACTIONS = new Set(["load", "run", "save_file"]);
+const CLIENT = { "X-BlobTerm-Client": "firefox-extension" };
 
 const MENU = [
   { id: "blobterm-load", title: "Load into BlobTerm Input", action: "load", done: "Loaded into BlobTerm" },
-  { id: "blobterm-run", title: "Run Immediately in BlobTerm", action: "run", done: "Running in BlobTerm" },
+  { id: "blobterm-run", title: "Run in BlobTerm (asks first)", action: "run", done: "Sent to BlobTerm – confirm there" },
   { id: "blobterm-save", title: "Save Blob to File in BlobTerm", action: "save_file", done: "Saved to a file by BlobTerm" },
 ];
+
+const encoder = new TextEncoder();
+
+function toHex(buffer) {
+  return Array.from(new Uint8Array(buffer), (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+async function hmacHex(secret, message) {
+  const key = await crypto.subtle.importKey("raw", encoder.encode(secret),
+    { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  return toHex(await crypto.subtle.sign("HMAC", key, encoder.encode(message)));
+}
+
+async function getToken() {
+  const { token } = await browser.storage.local.get("token");
+  return typeof token === "string" ? token : "";
+}
+
+// Returns null if BlobTerm proved it knows the pairing code, else an error string.
+async function verifyBlobTerm(token) {
+  const challenge = toHex(crypto.getRandomValues(new Uint8Array(16)));
+  let res;
+  try {
+    res = await fetch(`${BASE_URL}/health?challenge=${challenge}`, { headers: CLIENT, cache: "no-store" });
+  } catch (_) {
+    return "BlobTerm closed";
+  }
+  if (!res.ok) return `BlobTerm refused (HTTP ${res.status})`;
+  let body;
+  try { body = await res.json(); } catch (_) { return "Not BlobTerm (bad reply)"; }
+  const expected = await hmacHex(token, "blobterm-server:" + challenge);
+  if (!body || body.proof !== expected) {
+    return "Pairing code mismatch – re-pair in the extension settings";
+  }
+  return null;
+}
 
 async function sendToBlobTerm(code, action) {
   if (!ACTIONS.has(action)) return { ok: false, error: "Unknown action" };
   if (typeof code !== "string" || !code.trim()) return { ok: false, error: "Nothing to send" };
+  const token = await getToken();
+  if (!token) {
+    browser.runtime.openOptionsPage();
+    return { ok: false, error: "Not paired – paste the code from BlobTerm's 🦊 Pair Firefox button" };
+  }
+  const problem = await verifyBlobTerm(token);
+  if (problem) return { ok: false, error: problem };
+
+  const body = JSON.stringify({ code, action });
+  const ts = String(Math.floor(Date.now() / 1000));
+  const signature = await hmacHex(token, `blobterm-send:${ts}:${body}`);
   try {
-    const res = await fetch(BRIDGE_URL, {
+    const res = await fetch(`${BASE_URL}/send`, {
       method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        // Required by the bridge; web pages cannot send it cross-origin.
-        "X-BlobTerm-Client": "firefox-extension",
-      },
-      body: JSON.stringify({ code, action }),
+      cache: "no-store",
+      headers: { ...CLIENT, "Content-Type": "application/json", "X-BlobTerm-Time": ts, "X-BlobTerm-Signature": signature },
+      body,
     });
     if (!res.ok) {
       let detail = `HTTP ${res.status}`;
@@ -42,8 +94,12 @@ function createMenus() {
   });
 }
 
-browser.runtime.onInstalled.addListener(createMenus);
+browser.runtime.onInstalled.addListener((details) => {
+  createMenus();
+  if (details.reason === "install") browser.runtime.openOptionsPage();
+});
 browser.runtime.onStartup.addListener(createMenus);
+browser.action.onClicked.addListener(() => browser.runtime.openOptionsPage());
 
 browser.contextMenus.onClicked.addListener(async (info, tab) => {
   const item = MENU.find((m) => m.id === info.menuItemId);
@@ -70,9 +126,14 @@ browser.contextMenus.onClicked.addListener(async (info, tab) => {
   }
 });
 
-browser.runtime.onMessage.addListener((msg) => {
-  if (msg && msg.type === "SEND_TO_BLOBTERM") {
+browser.runtime.onMessage.addListener((msg, sender) => {
+  if (!msg || sender.id !== browser.runtime.id) return undefined;
+  if (msg.type === "SEND_TO_BLOBTERM") {
     return sendToBlobTerm(String(msg.code ?? ""), msg.action);
+  }
+  if (msg.type === "BLOBTERM_TEST_PAIRING") {
+    return getToken().then((token) => (token ? verifyBlobTerm(token) : "Not paired"))
+      .then((problem) => ({ ok: !problem, error: problem || "" }));
   }
   return undefined;
 });

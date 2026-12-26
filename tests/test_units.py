@@ -116,9 +116,12 @@ def test_bash_init_emits_marks():
         script = (f". {launch.files[0]} 2>/dev/null; false; "
                   "__blobterm_rc=$?; __blobterm_precmd; printf '%s' \"$PS1\"")
         out = subprocess.run(["bash", "--norc", "-c", script], capture_output=True, cwd="/tmp").stdout
-        assert b"\x1b]133;D;1\x07" in out
-        assert b"\x1b]7;file://" in out and b"/tmp\x07" in out
-        assert b"133;A" in out and b"133;B" in out
+        n = launch.nonce.encode()
+        assert len(launch.nonce) == 24
+        assert b"\x1b]133;D;1;bt=" + n + b";cwd=/tmp\x07" in out
+        assert b"133;A;bt=" + n in out and b"133;B;bt=" + n in out
+        with open(launch.files[0]) as f:
+            assert "@NONCE@" not in f.read()
     finally:
         launch.cleanup()
     assert not os.path.exists(launch.init_dir)
@@ -129,3 +132,61 @@ def test_parser_reports_rejected_line_without_c_mark():
     ev = p.feed(A + b"$ " + B + b"if then fi\r\nbash: syntax error near `then'\r\n" + D(2) + A)
     assert ("output", b"bash: syntax error near `then'\r\n") in ev
     assert ("finished", 2, True) in ev
+
+
+def test_block_model_caps_memory():
+    from blobterm.blob_model import HEAD_BYTES, MAX_RAW_BYTES
+
+    m = BlockModel.for_output("/")
+    line = b"y" * 99 + b"\n"
+    for _ in range(300_000):  # ~30 MB of output
+        m.append(line)
+    assert len(m.raw_bytes) <= MAX_RAW_BYTES * 1.25 + 4096
+    assert m.raw_bytes.startswith(b"y" * 99 + b"\n") and m.omitted_bytes > 15_000_000
+    assert b"output truncated by BlobTerm" in m.raw_bytes[HEAD_BYTES:HEAD_BYTES + 100]
+    assert m.raw_bytes.count(b"output truncated") == 1
+
+
+def test_parser_rejects_forged_marks_and_cwd():
+    nonce = "s3cret"
+    p = StreamParser(nonce=nonce)
+    ok = lambda m: b"\x1b]133;" + m + b";bt=" + nonce.encode() + b"\x07"  # noqa: E731
+    p.feed(ok(b"A") + ok(b"B") + b"cat evil\r\n" + ok(b"C"))
+    forged = (b"\x1b]133;D;0\x07\x1b]7;file://h/home/u/.ssh\x07\x1b]133;D;0;bt=guess;cwd=%2Fetc\x07"
+              b"\x1b]133;A\x07\x1b]133;B\x07still output\n")
+    ev = p.feed(forged)
+    assert [e[0] for e in ev] == ["output"] and ev[0][1] == b"still output\n"
+    assert p.state == "output"
+    ev = p.feed(b"\x1b]133;D;3;bt=s3cret;cwd=%2Ftmp%2Fa%23b%3Fc\x07")
+    assert ("cwd", "/tmp/a#b?c") in ev and ("finished", 3, True) in ev
+
+
+def test_parser_real_prompt_ends_stuck_alt_screen():
+    p = StreamParser()
+    ev = p.feed(C + b"\x1b[?1049hvim screen" + D(137) + A + B)
+    assert ("alt", True) in ev and ("alt", False) in ev
+    assert p.alt_screen is False
+    assert p.feed(C + b"ls output\n") == [("output_start",), ("output", b"ls output\n")]
+
+
+def test_parser_unterminated_osc_does_not_hold_much():
+    p = StreamParser()
+    ev = p.feed(C + b"\x1b]0;title-without-end" + b"x" * 5000)
+    assert any(e[0] == "output" for e in ev)
+
+
+def test_paste_guard_danger_detection():
+    from blobterm.paste_guard import is_dangerous, sanitize, visible_controls
+
+    for bad in ["exit", "echo a; exit 1", "exec bash", "exec >log", "set -euo pipefail",
+                "set -o errexit", "set -x -o errexit", "shopt -so errexit", "kill $$",
+                "if true; then\n  exit 3\nfi", "logout", "kill -9 $$"]:
+        assert is_dangerous(bad), bad
+    for ok in ['echo "exit"', "# exit when done\necho hi", "git commit -m 'exit code fix'",
+               "./exit.sh", "set -x", "kill %1", "python -c 'import sys; sys.exit(0)'"]:
+        assert not is_dangerous(ok), ok
+    assert sanitize("ls\x04\x18\x05 -la\u202e\r\n") == ("ls -la\n", 4)
+    assert visible_controls("a\x04b\u202ec") == "a\u2404b⟦U+202E⟧c"
+    g = PasteGuard("/bin/bash")
+    assert g.prepare("ls \x04").is_staged  # never typed raw into readline
+    g.cleanup_all()
