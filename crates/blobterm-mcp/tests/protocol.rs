@@ -1,4 +1,4 @@
-//! Ported from tests/test_ai.py (protocol basics, bad input) + a full roundtrip.
+//! Ported from v1's tests/test_ai.py (protocol basics, bad input) + a full roundtrip.
 
 use std::io::Write;
 use std::sync::{Arc, Mutex};

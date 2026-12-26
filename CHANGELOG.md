@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [2.0.0] - unreleased
+## [2.0.0] - 2026-12-26
 
 ### Changed
 - **Rewritten in Rust with libcosmic.** BlobTerm is now one native binary

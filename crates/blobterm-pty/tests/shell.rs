@@ -1,4 +1,4 @@
-//! End-to-end: the integrated shell on a real PTY (ported from tests/test_integration.py).
+//! End-to-end: the integrated shell on a real PTY (ported from v1's tests/test_integration.py).
 
 use std::sync::mpsc::{Receiver, sync_channel};
 use std::time::{Duration, Instant};

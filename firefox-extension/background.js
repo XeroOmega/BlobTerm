@@ -1,6 +1,6 @@
 "use strict";
 
-// Talks to BlobTerm's localhost bridge (src/blobterm/ipc_server.py).
+// Talks to BlobTerm's localhost bridge (crates/blobterm-bridge).
 //
 // Every request is authenticated with the pairing code shown by BlobTerm's
 // "🔗 Pair browser" button.  The code itself is never sent:

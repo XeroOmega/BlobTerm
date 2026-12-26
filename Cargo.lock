@@ -526,7 +526,7 @@ dependencies = [
 
 [[package]]
 name = "blobterm"
-version = "2.0.0-dev"
+version = "2.0.0"
 dependencies = [
  "alacritty_terminal",
  "blobterm-ai",
@@ -544,7 +544,7 @@ dependencies = [
 
 [[package]]
 name = "blobterm-ai"
-version = "2.0.0-dev"
+version = "2.0.0"
 dependencies = [
  "base64 0.22.1",
  "blobterm-bridge",
@@ -558,7 +558,7 @@ dependencies = [
 
 [[package]]
 name = "blobterm-bridge"
-version = "2.0.0-dev"
+version = "2.0.0"
 dependencies = [
  "getrandom 0.3.4",
  "hmac",
@@ -570,7 +570,7 @@ dependencies = [
 
 [[package]]
 name = "blobterm-core"
-version = "2.0.0-dev"
+version = "2.0.0"
 dependencies = [
  "flate2",
  "getrandom 0.3.4",
@@ -582,7 +582,7 @@ dependencies = [
 
 [[package]]
 name = "blobterm-mcp"
-version = "2.0.0-dev"
+version = "2.0.0"
 dependencies = [
  "blobterm-bridge",
  "libc",
@@ -592,7 +592,7 @@ dependencies = [
 
 [[package]]
 name = "blobterm-pty"
-version = "2.0.0-dev"
+version = "2.0.0"
 dependencies = [
  "blobterm-core",
  "libc",
@@ -600,7 +600,7 @@ dependencies = [
 
 [[package]]
 name = "blobterm-sandbox"
-version = "2.0.0-dev"
+version = "2.0.0"
 dependencies = [
  "blobterm-core",
  "blobterm-pty",

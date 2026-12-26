@@ -261,7 +261,7 @@ fn merge(events: Vec<Event>) -> Vec<Event> {
 
 #[cfg(test)]
 mod tests {
-    //! Ported from tests/test_units.py.
+    //! Ported from v1's tests/test_units.py.
     use super::Event::*;
     use super::*;
 

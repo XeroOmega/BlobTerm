@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Send to BlobTerm",
-  "version": "1.2.0",
+  "version": "2.0.0",
   "description": "Send code blocks and selected text from AI chats (or any page) to the BlobTerm terminal running on this computer.",
   "icons": {
     "48": "icons/icon-48.png",

@@ -338,7 +338,7 @@ fn group_thousands(n: usize) -> String {
 
 #[cfg(test)]
 mod tests {
-    //! Ported from tests/test_history.py.
+    //! Ported from v1's tests/test_history.py.
     use super::*;
 
     fn mode(p: &Path) -> u32 {

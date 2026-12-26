@@ -1,4 +1,4 @@
-//! Ported from tests/test_bridge.py, plus AI endpoint checks.
+//! Ported from v1's tests/test_bridge.py, plus AI endpoint checks.
 
 use std::io::{Read, Write};
 use std::net::TcpStream;

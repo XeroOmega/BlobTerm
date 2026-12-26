@@ -1,4 +1,4 @@
-//! AI sessions end to end: controller → real sandbox (ported from tests/test_ai.py).
+//! AI sessions end to end: controller → real sandbox (ported from v1's tests/test_ai.py).
 
 use std::fs;
 use std::path::PathBuf;
