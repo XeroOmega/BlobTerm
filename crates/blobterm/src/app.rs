@@ -41,6 +41,7 @@ const SHOW_BLOCKS: usize = 200;
 const MAX_INPUT_LINES: usize = 10;
 
 static INPUT_ID: LazyLock<widget::Id> = LazyLock::new(|| widget::Id::new("blobterm-input"));
+static DIALOG_INPUT_ID: LazyLock<widget::Id> = LazyLock::new(|| widget::Id::new("blobterm-dialog-input"));
 static FEED_ID: LazyLock<widget::Id> = LazyLock::new(|| widget::Id::new("blobterm-feed"));
 /// Set by SIGINT / SIGTERM / SIGHUP: quit cleanly on the next tick.
 pub static QUIT: AtomicBool = AtomicBool::new(false);
@@ -150,7 +151,8 @@ pub enum Message {
     EditBlock(u64),
     RunBlock(u64),
     Save(Which, u64),
-    SaveTo(Which, u64, Option<PathBuf>),
+    /// The portal's file chooser answered (None = cancelled or no portal).
+    SaveTo(Option<PathBuf>, String),
     Fold(Which, u64),
     Select(Which, u64),
     SelectAction(text_editor::Action),
@@ -182,8 +184,9 @@ enum Dialog {
     Pair { show: bool },
     Approval { req: OpenRequest, path: String, remember: bool, error: String },
     HostNetwork { sid: String, label: String },
-    PasteToFile { name: String, text: String, error: String },
-    Overwrite { target: PathBuf, name: String, text: String },
+    /// `insert`: paste-to-file (the name goes into the input box); false = 💾 Save without a file portal.
+    PasteToFile { name: String, text: String, error: String, insert: bool },
+    Overwrite { target: PathBuf, name: String, text: String, insert: bool },
 }
 
 enum Drawer {
@@ -714,9 +717,9 @@ impl App {
         if t.is_absolute() { t } else { PathBuf::from(&self.user.cwd).join(t) }
     }
 
-    fn finish_paste_to_file(&mut self, target: &Path, name: &str, text: &str) -> Result<Task, String> {
+    fn finish_paste_to_file(&mut self, target: &Path, name: &str, text: &str, insert: bool) -> Result<Task, String> {
         write_nofollow(target, &text.replace("\r\n", "\n")).map_err(|e| e.to_string())?;
-        let t = self.insert_input(name);
+        let t = if insert { self.insert_input(name) } else { Task::none() };
         self.flash(format!("✓ Saved {} chars → {}", thousands(text.chars().count()), target.display()), 4000);
         Ok(t)
     }
@@ -811,22 +814,22 @@ impl App {
                 self.after()
             }
             (Dialog::HostNetwork { .. }, _) => Task::none(),
-            (Dialog::PasteToFile { name, text, .. }, 0) => {
+            (Dialog::PasteToFile { name, text, insert, .. }, 0) => {
                 let name = name.trim().to_string();
                 if name.is_empty() {
                     return Task::none();
                 }
                 let target = self.paste_target(&name);
-                let err = |e: String, name: String, text: String| Dialog::PasteToFile { name, text, error: e };
+                let err = |e: String, name: String, text: String| Dialog::PasteToFile { name, text, error: e, insert };
                 if target.is_symlink() {
                     self.dialogs.push_front(err(format!("{} is a symbolic link – choose another name.", target.display()), name, text));
                     return Task::none();
                 }
                 if target.exists() {
-                    self.dialogs.push_front(Dialog::Overwrite { target, name, text });
+                    self.dialogs.push_front(Dialog::Overwrite { target, name, text, insert });
                     return Task::none();
                 }
-                match self.finish_paste_to_file(&target, &name, &text) {
+                match self.finish_paste_to_file(&target, &name, &text, insert) {
                     Ok(t) => t,
                     Err(e) => {
                         self.dialogs.push_front(err(format!("Save failed: {e}"), name, text));
@@ -834,16 +837,27 @@ impl App {
                     }
                 }
             }
+            (Dialog::PasteToFile { name, text, insert: false, .. }, 2) => {
+                let dir = PathBuf::from(&self.user.cwd);
+                cosmic::task::future(async move {
+                    let mut d = cosmic::dialog::file_chooser::save::Dialog::new().title("Save output".to_string()).file_name(name);
+                    if dir.is_dir() {
+                        d = d.directory(dir);
+                    }
+                    let path = d.save_file().await.ok().and_then(|r| r.url().and_then(|u| u.to_file_path().ok()));
+                    Message::SaveTo(path, text)
+                })
+            }
             (Dialog::PasteToFile { .. }, _) => Task::none(),
-            (Dialog::Overwrite { target, name, text }, 0) => match self.finish_paste_to_file(&target, &name, &text) {
+            (Dialog::Overwrite { target, name, text, insert }, 0) => match self.finish_paste_to_file(&target, &name, &text, insert) {
                 Ok(t) => t,
                 Err(e) => {
-                    self.dialogs.push_front(Dialog::PasteToFile { name, text, error: format!("Save failed: {e}") });
+                    self.dialogs.push_front(Dialog::PasteToFile { name, text, error: format!("Save failed: {e}"), insert });
                     Task::none()
                 }
             },
-            (Dialog::Overwrite { name, text, .. }, _) => {
-                self.dialogs.push_front(Dialog::PasteToFile { name, text, error: String::new() });
+            (Dialog::Overwrite { name, text, insert, .. }, _) => {
+                self.dialogs.push_front(Dialog::PasteToFile { name, text, error: String::new(), insert });
                 Task::none()
             }
         }
@@ -960,8 +974,8 @@ impl App {
                 .primary_action(widget::button::destructive("Share anyway").on_press(Message::DialogPrimary))
                 .secondary_action(widget::button::standard("Cancel").on_press(Message::DialogSecondary))
                 .into(),
-            Dialog::PasteToFile { name, text, error } => {
-                let lines = text.split('\n').count();
+            Dialog::PasteToFile { name, text, error, insert } => {
+                let lines = text.lines().count().max(1);
                 let body = widget::column::with_capacity(3)
                     .spacing(sp.space_s)
                     .push(widget::text(format!(
@@ -969,14 +983,24 @@ impl App {
                         thousands(text.chars().count()),
                         self.user.cwd
                     )))
-                    .push(widget::text_input("", name.as_str()).on_input(Message::DialogInput).on_submit(|_| Message::DialogPrimary).font(mono()))
+                    .push(
+                        widget::text_input("", name.as_str())
+                            .id(DIALOG_INPUT_ID.clone())
+                            .on_input(Message::DialogInput)
+                            .on_submit(|_| Message::DialogPrimary)
+                            .font(mono()),
+                    )
                     .push(colored(error.clone(), err));
-                widget::dialog()
-                    .title("Paste blob to file")
+                let d = widget::dialog()
+                    .title(if *insert { "Paste blob to file" } else { "Save output" })
                     .control(body)
                     .primary_action(widget::button::suggested("💾 Save").on_press(Message::DialogPrimary))
-                    .secondary_action(widget::button::standard("Cancel").on_press(Message::DialogSecondary))
-                    .into()
+                    .secondary_action(widget::button::standard("Cancel").on_press(Message::DialogSecondary));
+                if *insert {
+                    d.into()
+                } else {
+                    d.tertiary_action(widget::button::text("📂 Browse…").on_press(Message::DialogTertiary)).into()
+                }
             }
             Dialog::Overwrite { target, .. } => widget::dialog()
                 .title("Overwrite?")
@@ -1711,35 +1735,28 @@ impl cosmic::Application for App {
             }
             Message::Save(w, id) => {
                 if let Some(b) = self.block(&w, id) {
-                    let name = {
-                        let tm = local(unix(b.started));
-                        format!(
-                            "output_{:04}{:02}{:02}_{:02}{:02}{:02}.txt",
-                            tm.tm_year + 1900,
-                            tm.tm_mon + 1,
-                            tm.tm_mday,
-                            tm.tm_hour,
-                            tm.tm_min,
-                            tm.tm_sec
-                        )
-                    };
-                    let dir = PathBuf::from(&b.cwd);
-                    return cosmic::task::future(async move {
-                        let mut d = cosmic::dialog::file_chooser::save::Dialog::new().title("Save output".to_string()).file_name(name);
-                        if dir.is_dir() {
-                            d = d.directory(dir);
-                        }
-                        let path = match d.save_file().await {
-                            Ok(r) => r.url().and_then(|u| u.to_file_path().ok()),
-                            Err(_) => None,
-                        };
-                        Message::SaveTo(w, id, path)
-                    });
+                    let tm = local(unix(b.started));
+                    let name = format!(
+                        "output_{:04}{:02}{:02}_{:02}{:02}{:02}.txt",
+                        tm.tm_year + 1900,
+                        tm.tm_mon + 1,
+                        tm.tm_mday,
+                        tm.tm_hour,
+                        tm.tm_min,
+                        tm.tm_sec
+                    );
+                    // in-app first: works without a file-chooser portal; 📂 Browse… opens the portal
+                    let text = b.clean_text();
+                    self.dialogs.push_back(Dialog::PasteToFile { name, text, error: String::new(), insert: false });
+                    return Task::batch([
+                        widget::text_input::focus(DIALOG_INPUT_ID.clone()),
+                        widget::text_input::select_all(DIALOG_INPUT_ID.clone()),
+                    ]);
                 }
             }
-            Message::SaveTo(w, id, path) => {
-                let (Some(path), Some(text)) = (path, self.block(&w, id).map(Block::clean_text)) else { return Task::none() };
-                match std::fs::write(&path, text) {
+            Message::SaveTo(path, text) => {
+                let Some(path) = path else { return Task::none() };
+                match std::fs::write(&path, text.replace("\r\n", "\n")) {
                     Ok(()) => self.flash(format!("💾 Saved → {}", path.display()), 4000),
                     Err(e) => self.flash(format!("✗ Could not save: {e}"), 8000),
                 }
@@ -1790,7 +1807,11 @@ impl cosmic::Application for App {
             Message::PasteToFileText(t) => match t.filter(|t| !t.is_empty()) {
                 None => self.flash("Clipboard is empty – nothing to save", 3000),
                 Some(text) => {
-                    self.dialogs.push_back(Dialog::PasteToFile { name: format!("blob_{}.txt", file_stamp()), text, error: String::new() })
+                    self.dialogs.push_back(Dialog::PasteToFile { name: format!("blob_{}.txt", file_stamp()), text, error: String::new(), insert: true });
+                    return Task::batch([
+                        widget::text_input::focus(DIALOG_INPUT_ID.clone()),
+                        widget::text_input::select_all(DIALOG_INPUT_ID.clone()),
+                    ]);
                 }
             },
             Message::DialogInput(s) => match self.dialogs.front_mut() {
