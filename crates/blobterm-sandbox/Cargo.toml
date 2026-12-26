@@ -1,0 +1,25 @@
+[package]
+name = "blobterm-sandbox"
+description = "BlobTerm AI sandbox: bubblewrap, fd-based guards, Landlock, seccomp, pasta + nftables"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lib]
+doctest = false
+
+[[bin]]
+name = "blobterm-sandbox-init"
+path = "src/bin/blobterm-sandbox-init.rs"
+
+[dependencies]
+libc = "0.2"
+regex = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[dev-dependencies]
+blobterm-core = { path = "../blobterm-core" }
+tempfile = "3"
+blobterm-pty = { path = "../blobterm-pty" }

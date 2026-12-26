@@ -7,7 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.0.0] - 2026-12-26
+
+### Changed
+- **Rewritten in Rust with libcosmic.** BlobTerm is now one native binary
+  (13 MB AppImage, was 67 MB) with the COSMIC look: it follows the system's
+  light/dark theme and accent colour, and runs natively on **Wayland and X11**
+  on any desktop. Settings, colours, history files and the browser protocol
+  are unchanged, so v1 setups keep working.
+- Full-screen programs use an alacritty_terminal grid (was pyte).
+- **🔗 Pair browser** replaces 🦊 Pair Firefox: one pairing code for Firefox and
+  Chrome.
+- 💾 Save asks for the file name in BlobTerm; **📂 Browse…** opens the desktop's
+  file chooser. Save no longer depends on a working XDG portal.
+
 ### Added
+- **Chrome/Chromium extension** (`chrome-extension/`, Manifest V3) with the
+  same buttons, menu items and signed protocol as the Firefox one.
+- **Windows through WSL2:** BlobTerm runs in WSL and appears as a Windows window
+  through WSLg. `--setup-opencode-windows` registers it with OpenCode on
+  Windows (`wsl.exe … --mcp`).
+- **Packages:** a `.deb` next to the AppImage, both built on Ubuntu 22.04 so
+  they run on glibc 2.35+.
 - **AI agents (OpenCode)** can use BlobTerm through a built-in MCP server
   (`blobterm --mcp`). Set it up with `blobterm --setup-opencode`, which also
   adds a `blobterm` agent whose own shell and edit tools are disabled.
@@ -50,14 +71,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   at 5,000 commands. Commands starting with a space aren't saved, and
   `--clear-history` erases the file.
 
-- 🦊 **Pair Firefox** button and the extension's settings page (pairing code,
-  connection test, permission grant).
+- The extensions' settings page (pairing code, connection test, permission
+  grant).
 - Shell-exit detection through a pidfd, so the exit is noticed even when a
   background job keeps the terminal open.
 - A warning banner when shell integration isn't detected, instead of waiting
   forever.
 
 ### Security
+- **Two more sandbox layers for AI shells:**
+  - **Landlock** limits writes to the work dir and the sandbox's own temp
+    folders, forbids device nodes, and (Linux 6.12+) blocks abstract Unix
+    sockets and signals outside the sandbox.
+  - **seccomp** blocks `ptrace` (so no strace/gdb), `process_vm_*`, the kernel
+    keyring, `bpf`, `perf_event_open`, `userfaultfd`, `io_uring`, new
+    namespaces and mounts, kernel modules, kexec and `TIOCSTI`.
+- **Locks built from file descriptors:** read-only locks are mounted inside the
+  sandbox from fds (`openat2` without symlinks, `open_tree`, `mount_setattr`)
+  and checked against the scan, then sealed by a new user namespace without
+  capabilities. A folder swapped for a symlink between scan and mount makes
+  the sandbox refuse to start. Up to 8,192 nested repos and configs can be
+  locked (v1 was limited by bubblewrap's argument count).
+- Other agents' configs (`.claude`, `.mcp.json`, `.cursor`, `.gemini`, `.codex`,
+  `.continue`, `.windsurf`, `.aider.conf.yml`) are read-only for the AI too.
+- A sandbox that can't lock everything, or can't set up its firewall, stops
+  the session with the reason instead of retrying. On Ubuntu 24.04+ the
+  message explains AppArmor's user-namespace restriction.
+- Release builds ignore the test-only `$BLOBTERM_SANDBOX_INIT` and
+  `$BLOBTERM_PASTA` overrides.
 - **Bridge authentication:** requests must be signed with a pairing secret
   (HMAC-SHA256, timestamp and replay protection), and BlobTerm proves its
   identity before the extension sends anything. Before, any local process, any
@@ -82,8 +123,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   verified before it runs.
 - **AppImage environment:** the AppImage's bundled-library paths
   (`LD_LIBRARY_PATH` and similar) no longer leak into your shell.
+- **No inherited file descriptors:** the AI's shell (and your own) no longer
+  inherits open files of the GUI, such as GPU buffers or the AppImage's mount
+  folder.
+- **Locks are never dropped within a session:** an AI that makes the next
+  check skip or stop early (a `CACHEDIR.TAG` or `pyvenv.cfg` next to a nested
+  repo, or 200,000 files) and then restarts its shell keeps every earlier lock.
+  Dependency folders are now skipped by name only.
+- **Host-side git config:** `core.hooksPath` from global/system config and
+  includes, `include.path` files and `gitdir:` targets inside the work dir are
+  locked; a missing hooks folder gets an empty placeholder.
+- **Hard links:** a file to be locked that has a second name is refused.
+- **System tools by fixed path:** `bwrap`, `pasta`, `nft`, `ip` and `git` come
+  from root-owned system folders, never from `$PATH`; folders on your `PATH`
+  inside home (and `~/bin`) can't be work dirs.
+- `.claude/` and `.mcp.json` always get a placeholder lock; seccomp blocks
+  `AF_VSOCK` (WSL2's way to Windows).
+- **Bridge:** replies to the AI's requests are signed, so a program that took
+  over the port can't feed it fake results; requests are refused from their
+  headers before the body is read, must arrive within 20 s in total, and huge
+  reply lengths are rejected.
+- **Labels** that only look like "you" (fullwidth, Cyrillic look-alikes, hidden
+  characters, spacing) are replaced.
 
 ### Fixed
+- **X11:** a mismatched libxkbcommon / libxkbcommon-x11 pair (for example a
+  newer libxkbcommon in `/usr/local`) crashed at start. The AppImage now
+  brings a matched pair, and BlobTerm warns about a mismatch on stderr.
+- **Progress lines:** `\r` followed by "erase to end of line" no longer blanks
+  the whole line.
+- **Late prompt:** a command sent just before the shell's prompt appeared was
+  sometimes reported as interrupted (exit 130).
+- **Huge output:** a flood of output can no longer make the window lag, and
+  stopping a flooding command can't hang.
 - **Memory:** huge output (`yes`, `cat` of a big log) no longer grows memory
   without limit. Each block keeps its first 1 MB and its last 7 MB, and the
   reader applies backpressure.
@@ -158,7 +230,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Shell crash detection with a one-click restart.
 - AppImage builder (`scripts/build_appimage.sh`) using PyInstaller and appimagetool.
 
-[Unreleased]: https://github.com/XeroOmega/BlobTerm/compare/v1.1.1...HEAD
+[Unreleased]: https://github.com/XeroOmega/BlobTerm/compare/v2.0.0...HEAD
+[2.0.0]: https://github.com/XeroOmega/BlobTerm/compare/v1.1.1...v2.0.0
 [1.1.1]: https://github.com/XeroOmega/BlobTerm/compare/v1.1.0...v1.1.1
 [1.1.0]: https://github.com/XeroOmega/BlobTerm/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/XeroOmega/BlobTerm/releases/tag/v1.0.0

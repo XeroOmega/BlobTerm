@@ -1,0 +1,61 @@
+# Builds the release files on Ubuntu 22.04 (glibc 2.35), so they also run on older
+# distros, and attaches them to a DRAFT release. Nothing is published until you
+# press "Publish" on GitHub.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  linux:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libxkbcommon-dev libxkbcommon-x11-0 zip binutils
+
+      - name: Rust
+        run: |
+          rustup toolchain install 1.95.0 --profile minimal
+          rustup default 1.95.0
+
+      - name: Tests (no sandbox: the runner has no unprivileged user namespaces for bwrap)
+        run: cargo test --locked -p blobterm-core -p blobterm-bridge -p blobterm-mcp
+
+      - name: AppImage + browser extensions
+        run: scripts/build_appimage.sh
+
+      - name: .deb
+        run: scripts/build_deb.sh
+
+      - name: Checksums
+        run: cd dist && sha256sum BlobTerm-*.AppImage blobterm_*.deb send-to-blobterm*.{xpi,zip} > SHA256SUMS && cat SHA256SUMS
+
+      - name: Draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if [[ "$GITHUB_REF_TYPE" != tag ]]; then echo "not a tag: files are in the workflow artifacts only"; exit 0; fi
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --draft --verify-tag --title "BlobTerm $TAG" --notes "See CHANGELOG.md"
+          gh release upload "$TAG" dist/BlobTerm-*.AppImage dist/blobterm_*.deb dist/send-to-blobterm.xpi dist/send-to-blobterm-chrome.zip dist/SHA256SUMS --clobber
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: blobterm-linux
+          path: |
+            dist/BlobTerm-*.AppImage
+            dist/blobterm_*.deb
+            dist/send-to-blobterm*
+            dist/SHA256SUMS

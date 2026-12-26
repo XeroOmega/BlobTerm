@@ -1,0 +1,43 @@
+# ---- BlobTerm bash integration (generated) ----
+# (Debian/Ubuntu/Arch bash already read /etc/bash.bashrc before --rcfile.)
+if [ -f "$HOME/.bashrc" ]; then . "$HOME/.bashrc"; fi
+
+# BlobTerm draws its own input box: keep the in-terminal prompt minimal.
+bind 'set enable-bracketed-paste off' 2>/dev/null
+HISTCONTROL="ignorespace${HISTCONTROL:+:$HISTCONTROL}"
+
+__blobterm_urlencode() {
+    local LC_ALL=C s="$1" out="" c i
+    for (( i = 0; i < ${#s}; i++ )); do
+        c="${s:i:1}"
+        case "$c" in
+            [a-zA-Z0-9/._~-]) out+="$c" ;;
+            *) printf -v c '%%%02X' "'$c"; out+="$c" ;;
+        esac
+    done
+    printf '%s' "$out"
+}
+
+__blobterm_precmd() {
+    printf '\e]133;D;%s;bt=@NONCE@;cwd=%s\a' "${__blobterm_rc:-0}" "$(__blobterm_urlencode "$PWD")"
+    PS1='\[\e]133;A;bt=@NONCE@\a\]$ \[\e]133;B;bt=@NONCE@\a\]'
+    PS2=''
+}
+
+# PS0 is expanded after a command line is read, right before execution.
+PS0='\e]133;C;bt=@NONCE@\a'
+
+if [[ -n "${bash_preexec_imported:-}${__bp_imported:-}" ]]; then
+    # bash-preexec (starship, atuin, ...) owns PROMPT_COMMAND and restores $?
+    # before each precmd function; run last so our prompt wins.
+    __blobterm_bp_precmd() { __blobterm_rc=$?; __blobterm_precmd; }
+    precmd_functions+=(__blobterm_bp_precmd)
+elif [[ "$(declare -p PROMPT_COMMAND 2>/dev/null)" == "declare -a"* ]]; then
+    PROMPT_COMMAND=('__blobterm_rc=$?' "${PROMPT_COMMAND[@]}" '__blobterm_precmd')
+else
+    # Capture $? before any user PROMPT_COMMAND can clobber it.
+    PROMPT_COMMAND='__blobterm_rc=$?; '"${PROMPT_COMMAND:+$PROMPT_COMMAND; }"'__blobterm_precmd'
+fi
+# The session secret lives only in these (non-exported) variables.
+export -n PS0 PS1 PS2 PROMPT_COMMAND 2>/dev/null
+export BLOBTERM=1
