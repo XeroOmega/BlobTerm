@@ -2,6 +2,7 @@
 
 pub mod ansi;
 pub mod blob;
+pub mod feed;
 pub mod history;
 pub mod osc;
 pub mod paste_guard;
