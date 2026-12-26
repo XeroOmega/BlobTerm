@@ -224,8 +224,7 @@ impl Session {
         self.plan = Some(prepared.plan);
         self.generation += 1;
         let (tx, sid, generation) = (sh.wake_tx.clone(), self.sid.clone(), self.generation);
-        let sink = move |ev: PtyEvent| tx.send(Wake::Pty { sid: sid.clone(), generation, ev }).is_ok();
-        let spawned = Pty::spawn(
+        let spawned = Pty::spawn_channel(
             SpawnOptions {
                 argv: prepared.argv,
                 env: shell.env.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
@@ -235,7 +234,8 @@ impl Session {
                 die_with_parent: true,
                 keep_fds: Vec::new(),
             },
-            sink,
+            tx,
+            move |ev: PtyEvent| Wake::Pty { sid: sid.clone(), generation, ev },
         );
         match spawned {
             Ok(p) => {
@@ -319,10 +319,10 @@ impl Session {
         if !self.ready {
             self.launch = None; // rc files read: remove the init dir
         }
-        self.ready = true;
         if self.current.is_some() {
             self.on_finished(130, false, sh); // a prompt without a D mark (e.g. Ctrl+C)
         }
+        self.ready = true;
         if self.current.is_none() && !self.queued.is_empty() {
             let (id, reply, timeout) = self.queued.remove(0);
             self.launch_blob(&id, reply, timeout, sh);
@@ -332,6 +332,9 @@ impl Session {
 
     fn on_finished(&mut self, rc: i32, _ran: bool, sh: &mut Shared) {
         let Some(id) = self.current.take() else { return };
+        // Its prompt mark is still on the way: a command sent before it arrives would be
+        // taken as interrupted by that prompt. Queue new ones until then.
+        self.ready = false;
         if let Ok(b) = self.find_mut(&id) {
             b.exit_code = Some(rc);
             b.finished = Some(Instant::now());

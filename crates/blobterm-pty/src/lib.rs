@@ -15,6 +15,8 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -74,8 +76,40 @@ pub struct Pty {
     wake_w: OwnedFd,
     reader: Option<JoinHandle<()>>,
     shared: Arc<Mutex<Shared>>,
+    stopping: Arc<AtomicBool>,
     rows: u16,
     cols: u16,
+}
+
+/// Delivers into a bounded channel without ever blocking [`Pty::stop`]: while the
+/// channel is full it waits, but gives up as soon as the Pty is being stopped.
+/// (A plain blocking `send` deadlocks when the thread that stops the Pty is the
+/// one that drains the channel.)
+struct ChannelSink<T, F> {
+    tx: SyncSender<T>,
+    map: F,
+    stopping: Arc<AtomicBool>,
+}
+
+impl<T: Send + 'static, F: FnMut(PtyEvent) -> T + Send + 'static> Sink for ChannelSink<T, F> {
+    fn deliver(&mut self, ev: PtyEvent) -> bool {
+        let mut item = (self.map)(ev);
+        let mut nap = 1;
+        loop {
+            match self.tx.try_send(item) {
+                Ok(()) => return true,
+                Err(TrySendError::Disconnected(_)) => return false,
+                Err(TrySendError::Full(back)) => {
+                    if self.stopping.load(Ordering::SeqCst) {
+                        return false;
+                    }
+                    item = back;
+                    std::thread::sleep(Duration::from_millis(nap));
+                    nap = (nap * 2).min(8);
+                }
+            }
+        }
+    }
 }
 
 fn cvt(r: libc::c_int) -> io::Result<libc::c_int> {
@@ -126,6 +160,22 @@ fn pidfd_open(pid: libc::pid_t) -> Option<OwnedFd> {
 
 impl Pty {
     pub fn spawn(opts: SpawnOptions, sink: impl Sink) -> io::Result<Pty> {
+        Self::spawn_inner(opts, sink, Arc::new(AtomicBool::new(false)))
+    }
+
+    /// Spawn with output going into a bounded channel (`map` wraps each event).
+    /// The full channel is the backpressure; stopping never deadlocks on it.
+    pub fn spawn_channel<T: Send + 'static>(
+        opts: SpawnOptions,
+        tx: SyncSender<T>,
+        map: impl FnMut(PtyEvent) -> T + Send + 'static,
+    ) -> io::Result<Pty> {
+        let stopping = Arc::new(AtomicBool::new(false));
+        let sink = ChannelSink { tx, map, stopping: stopping.clone() };
+        Self::spawn_inner(opts, sink, stopping)
+    }
+
+    fn spawn_inner(opts: SpawnOptions, sink: impl Sink, stopping: Arc<AtomicBool>) -> io::Result<Pty> {
         if opts.argv.is_empty() {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "empty argv"));
         }
@@ -197,7 +247,7 @@ impl Pty {
                 .name("pty-reader".into())
                 .spawn(move || reader_loop(pid, master, wake_r, shared, sink))?
         };
-        Ok(Pty { pid, master, wake_w, reader: Some(reader), shared, rows: ws.ws_row, cols: ws.ws_col })
+        Ok(Pty { pid, master, wake_w, reader: Some(reader), shared, stopping, rows: ws.ws_row, cols: ws.ws_col })
     }
 
     pub fn pid(&self) -> u32 {
@@ -293,6 +343,7 @@ impl Pty {
     /// No `Exited` event is delivered for a stopped shell.
     pub fn stop(&mut self) {
         let Some(reader) = self.reader.take() else { return };
+        self.stopping.store(true, Ordering::SeqCst);
         // wake the reader first so it stops delivering
         // SAFETY: writing one byte to our pipe.
         unsafe { libc::write(self.wake_w.as_raw_fd(), b"x".as_ptr().cast(), 1) };

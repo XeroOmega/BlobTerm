@@ -136,3 +136,32 @@ fn stop_kills_shell_and_resize_works() {
     assert!(!s.pty.running());
     assert_eq!(unsafe { libc::kill(pid, 0) }, -1, "shell must be gone");
 }
+
+#[test]
+fn stop_during_flood_never_deadlocks_on_a_full_channel() {
+    // The thread that stops the Pty is the one that would drain the channel.
+    let launch = write_shell_init(Some("bash"), {
+        let mut env = Env::new();
+        env.insert("PATH".into(), std::env::var_os("PATH").unwrap());
+        env
+    })
+    .unwrap();
+    let (tx, rx) = sync_channel::<(u8, PtyEvent)>(2);
+    let opts = SpawnOptions {
+        argv: launch.argv.clone(),
+        env: launch.env.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
+        cwd: "/tmp".into(),
+        rows: 24,
+        cols: 100,
+        die_with_parent: true,
+        keep_fds: vec![],
+    };
+    let mut pty = Pty::spawn_channel(opts, tx, |ev| (7, ev)).unwrap();
+    pty.write(b"yes flood\n").unwrap();
+    std::thread::sleep(Duration::from_millis(500)); // channel full, reader waiting
+    let t = Instant::now();
+    pty.stop();
+    assert!(t.elapsed() < Duration::from_secs(3), "stop took {:?}", t.elapsed());
+    assert!(!pty.running());
+    assert_eq!(rx.try_recv().map(|(tag, _)| tag).ok(), Some(7));
+}

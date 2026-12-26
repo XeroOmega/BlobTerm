@@ -278,3 +278,15 @@ fn restart_loop_stops() {
     let r = h.run(&sid, "echo x");
     assert!(r["error"].as_str().unwrap().contains("broken"), "{r}");
 }
+
+#[test]
+fn ending_a_flooding_session_does_not_hang() {
+    let Some(mut h) = setup() else { return };
+    let sid = h.open();
+    let r = h.call("run", json!({"session": sid, "command": "yes flood", "timeout_seconds": 1}));
+    assert_eq!(r["running"], true);
+    std::thread::sleep(Duration::from_millis(500)); // stop pumping: the wake channel fills up
+    let t = Instant::now();
+    h.c.close(&sid, true);
+    assert!(t.elapsed() < Duration::from_secs(5), "close took {:?}", t.elapsed());
+}
