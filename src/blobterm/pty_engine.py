@@ -78,9 +78,10 @@ class PtyEngine(QObject):
     started = Signal()
 
     def __init__(self, shell: Optional[str] = None, cwd: Optional[str] = None,
-                 parent: Optional[QObject] = None) -> None:
+                 parent: Optional[QObject] = None, sandbox=None) -> None:
         super().__init__(parent)
         self.shell = shell
+        self.sandbox = sandbox  # blobterm.sandbox.SandboxSpec or None
         self.cwd = os.path.abspath(cwd or os.getcwd())
         self.rows, self.cols = 24, 100
         self._pid: Optional[int] = None
@@ -114,10 +115,10 @@ class PtyEngine(QObject):
         if self._pid is not None:
             return
         try:
-            self._launch = write_shell_init(self.shell)
+            self._launch = write_shell_init(self.shell, sandbox=self.sandbox)
             master, slave = os.openpty()
-        except OSError as exc:
-            self.error_occurred.emit(f"could not create PTY: {exc}")
+        except (OSError, RuntimeError) as exc:
+            self.error_occurred.emit(f"could not start shell: {exc}")
             return
         self._set_winsize(master)
         argv, env = self._launch.argv, self._launch.env

@@ -81,6 +81,10 @@ class PasteGuard:
         self._active: set[str] = set()
         self._dir: Optional[str] = None
 
+    def staging_dir(self) -> str:
+        """Directory holding staged scripts (bind it into a sandbox read-only)."""
+        return self._workdir()
+
     def _workdir(self) -> str:
         if self._dir is None or not os.path.isdir(self._dir):
             self._dir = tempfile.mkdtemp(prefix="blobterm_exec_")

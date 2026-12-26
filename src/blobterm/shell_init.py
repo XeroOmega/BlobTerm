@@ -173,10 +173,17 @@ def resolve_shell(shell: str | None) -> tuple[str, str]:
     return shutil.which("bash") or "/bin/bash", "bash"
 
 
-def write_shell_init(shell: str | None = None, base_env: dict[str, str] | None = None) -> ShellLaunch:
-    """Create a private init directory and return how to launch the shell."""
-    path, kind = resolve_shell(shell)
+def write_shell_init(shell: str | None = None, base_env: dict[str, str] | None = None,
+                     sandbox=None) -> ShellLaunch:
+    """Create a private init directory and return how to launch the shell.
+
+    With *sandbox* (a :class:`blobterm.sandbox.SandboxSpec`) the shell is
+    always bash, gets a minimal environment and runs inside bubblewrap.
+    """
+    path, kind = resolve_shell("bash" if sandbox is not None else shell)
     env = dict(base_env if base_env is not None else os.environ)
+    if sandbox is not None:
+        env = sandbox.minimal_env(env)
     env["TERM"] = "xterm-256color"
     env["COLORTERM"] = "truecolor"
     env["BLOBTERM"] = "1"
@@ -206,4 +213,24 @@ def write_shell_init(shell: str | None = None, base_env: dict[str, str] | None =
         env["BLOBTERM_INIT_DIR"] = init_dir
         argv = [path, "-i"]
 
+    if sandbox is not None:
+        from dataclasses import replace
+
+        resolv = None
+        if sandbox.network:
+            from blobterm.sandbox import host_nameservers
+
+            from blobterm.sandbox import firewall_rules
+
+            servers = host_nameservers()
+            resolv = os.path.join(init_dir, "resolv.conf")
+            with open(resolv, "w", encoding="utf-8") as f:
+                f.write("".join(f"nameserver {ns}\n" for ns in servers))
+            firewall = os.path.join(init_dir, "firewall.nft")
+            with open(firewall, "w", encoding="utf-8") as f:
+                f.write(firewall_rules(servers))
+        else:
+            firewall = None
+        spec = replace(sandbox, ro_paths=[*sandbox.ro_paths, init_dir], resolv_conf=resolv, firewall=firewall)
+        argv = spec.wrap(argv, env)
     return ShellLaunch(argv=argv, env=env, init_dir=init_dir, shell_name=kind, nonce=nonce, files=files)

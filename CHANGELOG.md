@@ -8,6 +8,42 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **AI agents (OpenCode)** can use BlobTerm through a built-in MCP server
+  (`blobterm --mcp`). Set it up with `blobterm --setup-opencode`, which also
+  adds a `blobterm` agent whose own shell and edit tools are disabled.
+  - Each AI session has its own shell, sandboxed with bubblewrap: only the
+    approved work directory is visible and writable, system folders are
+    read-only, and there is no network unless you enable it for that session.
+  - **Two modes, You and AI**, switched automatically: BlobTerm shows an AI's
+    feed when it runs a command and returns to yours as soon as you type.
+  - **Separate AI history** (`ai-history.jsonl.gz`) records which AI (agent and
+    model) ran each command, and in which work directory. **📜 AI history**
+    lists it.
+  - An AI can read back only its own blobs, never yours.
+  - With **passt** installed, "network on" means internet only: no access to
+    localhost services, the X display or D-Bus.
+  - Network on means internet only: a firewall inside the sandbox blocks the
+    LAN and this computer's own addresses.
+  - Git is read-only for the AI. The `.git` folder and OpenCode's project config
+    (`.opencode/`, `opencode.json(c)`) at the work-dir root are read-only mounts,
+    and empty placeholders are used while they don't exist. Existing nested
+    repos, configs, hook setups and `AGENTS.md` are read-only too. A
+    protected file replaced on your side re-locks the sandbox right away.
+    BlobTerm warns about repos and config the AI creates.
+  - The sandbox dies with BlobTerm, even after a crash, and the AI's ports
+    aren't published on your computer.
+  - Known limitation: a locked file in the project root that you replace
+    during a session has a millisecond window before it is locked again.
+    BlobTerm warns you to re-check it.
+  - Work directories must be project folders inside your home, and they are
+    checked again on every shell restart.
+  - The `blobterm` OpenCode agent starts from "deny everything".
+- **New color scheme, "Midnight violet/amber"**: your commands are amber,
+  output is cyan, and AI commands are violet, on a dark indigo background.
+- **🎨 Colors** dialog: change any blob or window color and the 16-color
+  palette used for program output. Changes apply live and are saved in
+  `~/.config/blobterm/colors.json`, which you can also edit by hand. The
+  defaults are the scheme above.
 - **📋 Paste** button next to Run in the command input box. It is disabled
   while the clipboard has no text.
 - **Persistent command history** across sessions, kept in a gzip file capped

@@ -69,6 +69,8 @@ class InputBar(QFrame):
 
     command_executed = Signal(str)
     notice = Signal(str)
+    #: Text changed by typing / pasting / loading – not by Up/Down history browsing.
+    edited = Signal()
 
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
@@ -78,6 +80,7 @@ class InputBar(QFrame):
         self._hist_pos = 0
         self._draft = ""
         self._busy = False
+        self._navigating = False
         self._build()
 
     def _build(self) -> None:
@@ -110,6 +113,7 @@ class InputBar(QFrame):
         self.editor.history_prev.connect(self._history_prev)
         self.editor.history_next.connect(self._history_next)
         self.editor.textChanged.connect(self._update_height)
+        self.editor.textChanged.connect(self._on_text_changed)
         self.editor.pasted_unsafe.connect(self._report_removed)
         self.paste_btn = QPushButton("📋 Paste")
         self.paste_btn.setObjectName("PasteButton")
@@ -222,6 +226,17 @@ class InputBar(QFrame):
         self.editor.clear()
         self.command_executed.emit(text)
 
+    def _on_text_changed(self) -> None:
+        if not self._navigating and self.text():
+            self.edited.emit()
+
+    def _show_history(self, text: str) -> None:
+        self._navigating = True
+        try:
+            self.set_text(text)
+        finally:
+            self._navigating = False
+
     # -- history ---------------------------------------------------------------
     def _history_prev(self) -> None:
         if not self._history or self._hist_pos == 0:
@@ -229,13 +244,13 @@ class InputBar(QFrame):
         if self._hist_pos == len(self._history):
             self._draft = self.text()
         self._hist_pos -= 1
-        self.set_text(self._history[self._hist_pos])
+        self._show_history(self._history[self._hist_pos])
 
     def _history_next(self) -> None:
         if self._hist_pos >= len(self._history):
             return
         self._hist_pos += 1
-        self.set_text(self._draft if self._hist_pos == len(self._history) else self._history[self._hist_pos])
+        self._show_history(self._draft if self._hist_pos == len(self._history) else self._history[self._hist_pos])
 
     # -- sizing ------------------------------------------------------------------
     def _update_height(self) -> None:

@@ -31,14 +31,16 @@ class BlockModel:
     finished: Optional[datetime] = None
     exit_code: Optional[int] = None
     omitted_bytes: int = 0
+    #: Who produced the block: ``None`` for you, else the AI's label.
+    author: Optional[str] = None
 
     @classmethod
-    def for_command(cls, command: str, cwd: str) -> "BlockModel":
-        return cls(kind=INPUT, cwd=cwd, raw_bytes=bytearray(command.encode("utf-8")))
+    def for_command(cls, command: str, cwd: str, author: Optional[str] = None) -> "BlockModel":
+        return cls(kind=INPUT, cwd=cwd, raw_bytes=bytearray(command.encode("utf-8")), author=author)
 
     @classmethod
-    def for_output(cls, cwd: str) -> "BlockModel":
-        return cls(kind=OUTPUT, cwd=cwd)
+    def for_output(cls, cwd: str, author: Optional[str] = None) -> "BlockModel":
+        return cls(kind=OUTPUT, cwd=cwd, author=author)
 
     @property
     def is_input(self) -> bool:

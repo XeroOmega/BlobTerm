@@ -20,24 +20,24 @@
     }
     button {
       all: unset; cursor: pointer; padding: 5px 10px; border-radius: 6px;
-      background: #181b2b; color: #e2e8f0; border: 1px solid #323957;
+      background: #171933; color: #e2e8f0; border: 1px solid #30345f;
       transition: background .12s, border-color .12s, transform .05s;
     }
-    button:hover { background: #252a40; }
+    button:hover { background: #23264a; }
     button:active { transform: translateY(1px); }
-    button.load:hover { border-color: #e05263; }
-    button.run { border-color: #e05263; }
-    button.run:hover { background: #2a1518; }
-    button.ok { border-color: #2dd4bf; color: #2dd4bf; }
-    button.err { border-color: #e05263; color: #ff6b7d; }
+    button.load:hover { border-color: #f5a524; }
+    button.run { border-color: #f5a524; }
+    button.run:hover { background: #2a2010; }
+    button.ok { border-color: #67e8f9; color: #67e8f9; }
+    button.err { border-color: #f5a524; color: #fb7185; }
     button[disabled] { opacity: .6; cursor: progress; }
     .toast {
       position: fixed; right: 18px; bottom: 18px; z-index: 2147483647;
-      padding: 10px 14px; border-radius: 8px; background: #11131f; color: #e2e8f0;
-      border: 2px solid #2dd4bf; font: 600 13px/1.2 system-ui, sans-serif;
+      padding: 10px 14px; border-radius: 8px; background: #0e0f1f; color: #e2e8f0;
+      border: 2px solid #67e8f9; font: 600 13px/1.2 system-ui, sans-serif;
       box-shadow: 0 6px 24px rgba(0,0,0,.4);
     }
-    .toast.err { border-color: #e05263; }
+    .toast.err { border-color: #f5a524; }
   `;
 
   function codeOf(pre) {

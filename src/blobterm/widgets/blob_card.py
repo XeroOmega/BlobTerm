@@ -1,4 +1,4 @@
-"""Card widget for a single input (red) or output (teal) blob."""
+"""Card widget for a single input (amber, or violet for an AI) or output (cyan) blob."""
 
 from __future__ import annotations
 
@@ -141,7 +141,11 @@ class BlobCard(QFrame):
         self.model = model
         self.is_input = model.is_input if is_input is None else is_input
         self.collapsed = False
-        self.setObjectName("InputBlobCard" if self.is_input else "OutputBlobCard")
+        self.is_ai = model.author is not None
+        if self.is_ai:
+            self.setObjectName("AIBlobCard" if self.is_input else "AIOutputBlobCard")
+        else:
+            self.setObjectName("InputBlobCard" if self.is_input else "OutputBlobCard")
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum)
         self._build()
         self.sink = AnsiTextSink(self.body)
@@ -158,9 +162,15 @@ class BlobCard(QFrame):
 
         header = QHBoxLayout()
         header.setSpacing(10)
-        accent = COLORS["input"] if self.is_input else COLORS["output"]
-        self.kind_label = QLabel("❯ INPUT" if self.is_input else "◆ OUTPUT")
+        if self.is_ai:
+            accent = COLORS["ai"] if self.is_input else COLORS["output"]
+            kind = f"🤖 {self.model.author}" if self.is_input else "◆ OUTPUT"
+        else:
+            accent = COLORS["input"] if self.is_input else COLORS["output"]
+            kind = "👤 YOU" if self.is_input else "◆ OUTPUT"
+        self.kind_label = QLabel(kind)
         self.kind_label.setStyleSheet(f"color:{accent}; font-weight:bold;")
+        self._accent_key = ("ai" if self.is_ai else "input") if self.is_input else "output"
         self.cwd_label = QLabel(f"📁 {self.model.cwd}")
         self.cwd_label.setObjectName("CardMeta")
         self.cwd_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
@@ -178,12 +188,13 @@ class BlobCard(QFrame):
 
         self.copy_btn = self._button("📋 Copy", "Copy to clipboard", self._copy)
         header.addWidget(self.copy_btn)
-        if self.is_input:
-            self.edit_btn = self._button("✎ Edit", "Load into the input box", self._load)
+        if self.is_input and not self.is_ai:
+            # Not on AI cards: re-running AI-written text in *your* shell would skip the sandbox.
+            self.edit_btn = self._button("✎ Edit", "Load into your input box", self._load)
             self.run_btn = self._button("▶ Run", "Run again (Shift+click: load into input)", self._run)
             header.addWidget(self.edit_btn)
             header.addWidget(self.run_btn)
-        else:
+        elif not self.is_input:
             self.save_btn = self._button("💾 Save", "Save output to a file", self._save)
             self.fold_btn = self._button("▾", "Collapse / expand", self.toggle_collapsed)
             header.addWidget(self.save_btn)
@@ -288,6 +299,14 @@ class BlobCard(QFrame):
         self.model.finish(exit_code)
         self._refresh_badge()
 
+    def restyle(self) -> None:
+        """Re-read COLORS after the user changed them (already-rendered output keeps its colors)."""
+        self.kind_label.setStyleSheet(f"color:{COLORS[self._accent_key]}; font-weight:bold;")
+        self._refresh_badge()
+        self.sink._formats.clear()
+        self.style().unpolish(self)
+        self.style().polish(self)
+
     def _refresh_badge(self) -> None:
         m = self.model
         if m.is_active:
@@ -297,7 +316,7 @@ class BlobCard(QFrame):
         elif m.exit_code == 0:
             text, color = "✓ 0", COLORS["ok"]
         else:
-            text, color = f"✗ {m.exit_code}", COLORS["input"]
+            text, color = f"✗ {m.exit_code}", COLORS["error"]
         if not m.is_active and m.duration is not None and m.duration >= 0.5:
             text += f"  {m.duration:.1f}s"
         self.badge.setText(text)

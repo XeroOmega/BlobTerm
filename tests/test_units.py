@@ -84,7 +84,7 @@ def test_decoder_styles_and_split_utf8():
 
 def test_ansi_to_html_escapes():
     out = ansi_to_html(b"\x1b[31m<b>\x1b[0m")
-    assert "&lt;b&gt;" in out and "color:#e05263" in out
+    assert "&lt;b&gt;" in out and "color:#f87171" in out
 
 
 # -- model / paste guard ------------------------------------------------------------
@@ -190,3 +190,48 @@ def test_paste_guard_danger_detection():
     g = PasteGuard("/bin/bash")
     assert g.prepare("ls \x04").is_staged  # never typed raw into readline
     g.cleanup_all()
+
+
+def test_user_colors(tmp_path, qapp):
+    import json
+
+    from blobterm import theme
+    from blobterm.ansi import DEFAULT_PALETTE_16, PALETTE_16, color_256
+
+    path = str(tmp_path / "colors.json")
+    try:
+        assert theme.load_user_colors(path) == [] and theme.COLORS == theme.DEFAULT_COLORS
+        (tmp_path / "colors.json").write_text(json.dumps(
+            {"output": "#FF0000", "ansi": [None, "#00ff00"], "bogus": "#000000", "input": "red"}))
+        problems = theme.load_user_colors(path)
+        assert theme.COLORS["output"] == "#ff0000" and theme.COLORS["input"] == theme.DEFAULT_COLORS["input"]
+        assert PALETTE_16[1] == "#00ff00" and PALETTE_16[0] == DEFAULT_PALETTE_16[0] and color_256(1) == "#00ff00"
+        assert len(problems) == 2 and "#ff0000" in theme.stylesheet()
+        # saving stores only the differences
+        theme.save_user_colors(dict(theme.DEFAULT_COLORS, ai="#123456"), DEFAULT_PALETTE_16, path)
+        assert json.loads((tmp_path / "colors.json").read_text()) == {"ai": "#123456"}
+    finally:
+        theme.load_user_colors(str(tmp_path / "missing.json"))  # back to defaults
+    assert theme.COLORS == theme.DEFAULT_COLORS and PALETTE_16 == DEFAULT_PALETTE_16
+
+
+def test_colors_dialog_applies_live(qapp, tmp_path, monkeypatch):
+    from blobterm import dialogs, theme
+    from blobterm.blob_model import BlockModel
+    from blobterm.widgets.blob_card import BlobCard
+
+    monkeypatch.setenv("BLOBTERM_COLORS", str(tmp_path / "c.json"))
+    card = BlobCard(BlockModel.for_output("/"))
+    try:
+        dlg = dialogs.ColorsDialog()
+        dlg._set("output", "#abcdef")
+        dlg.save()
+        assert theme.COLORS["output"] == "#abcdef" and (tmp_path / "c.json").exists()
+        card.restyle()
+        assert "#abcdef" in card.kind_label.styleSheet()
+        dlg2 = dialogs.ColorsDialog()
+        dlg2.reset_defaults()
+        dlg2.save()
+        assert theme.COLORS == theme.DEFAULT_COLORS
+    finally:
+        theme.load_user_colors(str(tmp_path / "missing.json"))

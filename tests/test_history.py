@@ -59,3 +59,13 @@ def test_two_writers_share_file(tmp_path):
         a.add(f"a{i}")
         b.add(f"b{i}")
     assert len(a.commands()) == 20
+
+
+def test_ai_entries_record_author(tmp_path):
+    h = HistoryStore(str(tmp_path / "ai.gz"), compact_every=2)
+    h.add("pytest -q", "/w", by="build · claude-opus-5-5", client="opencode 2.6", session="ai-1")
+    h.add("ls", "/w", by="plan · gpt", session="ai-2")
+    h.add("make", "/w")
+    e = h.load()
+    assert [x.by for x in e] == ["build · claude-opus-5-5", "plan · gpt", "you"]
+    assert e[0].extra == {"client": "opencode 2.6", "session": "ai-1"}

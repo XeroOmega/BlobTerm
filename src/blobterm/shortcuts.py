@@ -53,6 +53,7 @@ class ShortcutHandler(QObject):
         self.window = window
         self.cwd = os.getcwd()
         self.is_busy = lambda: False  # replaced by the main window
+        self.interrupt_override = lambda: False  # True if it handled Ctrl+C (AI view)
 
     def set_cwd(self, cwd: str) -> None:
         if cwd:
@@ -79,6 +80,8 @@ class ShortcutHandler(QObject):
             return True
         if mods == CTRL and key == Qt.Key.Key_C:
             if self.copy_selection(focus):
+                return True
+            if not self.input_bar.text() and self.interrupt_override():
                 return True
             if self.is_busy() or not self.input_bar.text():
                 self.pty.send_interrupt()

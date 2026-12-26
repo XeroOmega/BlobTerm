@@ -16,9 +16,11 @@ class BlobManager(QObject):
     rerun_requested = Signal(str)
     load_requested = Signal(str)
 
-    def __init__(self, feed: TerminalFeed, parent: Optional[QObject] = None) -> None:
+    def __init__(self, feed: TerminalFeed, parent: Optional[QObject] = None,
+                 author: Optional[str] = None) -> None:
         super().__init__(parent)
         self.feed = feed
+        self.author = author  # None = your blobs; else the AI label shown on cards
         self._cwd = "/"
         self._input: Optional[BlobCard] = None     # card of the running command
         self._output: Optional[BlobCard] = None    # card receiving output
@@ -46,7 +48,7 @@ class BlobManager(QObject):
         self._close_output(None)
         if cwd:
             self._cwd = cwd
-        card = BlobCard(BlockModel.for_command(command, self._cwd))
+        card = BlobCard(BlockModel.for_command(command, self._cwd, self.author))
         card.rerun_requested.connect(self.rerun_requested)
         card.load_requested.connect(self.load_requested)
         self.feed.add_card(card)
@@ -95,7 +97,7 @@ class BlobManager(QObject):
             # was quadratic for long runs of blank output).
             if not strip_ansi(chunk).strip() and len(self._pending) < 64 * 1024:
                 return  # only escapes / whitespace so far: don't create a card yet
-            card = BlobCard(BlockModel.for_output(self._cwd))
+            card = BlobCard(BlockModel.for_output(self._cwd, self.author))
             self.feed.add_card(card)
             self._output = card
             self._output_is_framed = framed

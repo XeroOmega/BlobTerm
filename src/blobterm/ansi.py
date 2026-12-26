@@ -26,10 +26,12 @@ _ANSI_RE = re.compile(
 )
 _CTRL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 
-PALETTE_16 = [
-    "#1e1e2e", "#e05263", "#98c379", "#e5c07b", "#61afef", "#c678dd", "#56b6c2", "#cdd6f4",
+DEFAULT_PALETTE_16 = [
+    "#1e1e2e", "#f87171", "#86efac", "#fcd34d", "#7aa2f7", "#c4a7e7", "#67e8f9", "#cdd6f4",
     "#5c6370", "#ff6b7d", "#b5e890", "#ffd88a", "#82c4ff", "#dc9cf0", "#7fdbe6", "#ffffff",
 ]
+#: Live palette (user-configurable via colors.json "ansi"); changed in place.
+PALETTE_16 = list(DEFAULT_PALETTE_16)
 
 
 def color_256(n: int) -> str:

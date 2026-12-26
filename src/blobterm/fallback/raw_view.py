@@ -26,13 +26,11 @@ except ImportError:  # pragma: no cover
 # cursor-key application mode (DECCKM, ``ESC [ ? 1 h``), so define it here.
 DECCKM = 1 << 5
 
+# pyte color name -> index into the (user-configurable) PALETTE_16.
 _PYTE_COLORS = {
-    "black": PALETTE_16[0], "red": PALETTE_16[1], "green": PALETTE_16[2], "brown": PALETTE_16[3],
-    "yellow": PALETTE_16[3], "blue": PALETTE_16[4], "magenta": PALETTE_16[5], "cyan": PALETTE_16[6],
-    "white": PALETTE_16[7], "brightblack": PALETTE_16[8], "brightred": PALETTE_16[9],
-    "brightgreen": PALETTE_16[10], "brightbrown": PALETTE_16[11], "brightyellow": PALETTE_16[11],
-    "brightblue": PALETTE_16[12], "brightmagenta": PALETTE_16[13], "brightcyan": PALETTE_16[14],
-    "brightwhite": PALETTE_16[15],
+    "black": 0, "red": 1, "green": 2, "brown": 3, "yellow": 3, "blue": 4, "magenta": 5, "cyan": 6,
+    "white": 7, "brightblack": 8, "brightred": 9, "brightgreen": 10, "brightbrown": 11,
+    "brightyellow": 11, "brightblue": 12, "brightmagenta": 13, "brightcyan": 14, "brightwhite": 15,
 }
 
 _KEYMAP = {
@@ -56,7 +54,7 @@ def _color(value: str, default: str) -> str:
     if not value or value == "default":
         return default
     if value in _PYTE_COLORS:
-        return _PYTE_COLORS[value]
+        return PALETTE_16[_PYTE_COLORS[value]]
     if len(value) == 6:
         try:
             int(value, 16)
@@ -82,10 +80,7 @@ class RawView(QTextEdit):
         self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-        self.setStyleSheet(
-            f"QTextEdit#RawView {{ background-color:{COLORS['bg']}; color:{COLORS['text']};"
-            f" border:2px solid {COLORS['warn']}; border-radius:6px; padding:4px; }}"
-        )
+        self.restyle()
         self.rows, self.cols = 24, 80
         self._screen = pyte.Screen(self.cols, self.rows) if pyte else None
         self._stream = pyte.ByteStream(self._screen) if pyte else None
@@ -100,6 +95,12 @@ class RawView(QTextEdit):
         return self._screen is not None
 
     # -- data ---------------------------------------------------------------
+    def restyle(self) -> None:
+        self.setStyleSheet(
+            f"QTextEdit#RawView {{ background-color:{COLORS['bg']}; color:{COLORS['text']};"
+            f" border:2px solid {COLORS['warn']}; border-radius:6px; padding:4px; }}"
+        )
+
     def reset_screen(self) -> None:
         if self._screen is not None:
             self._screen.reset()

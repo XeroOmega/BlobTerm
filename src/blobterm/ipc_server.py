@@ -48,11 +48,13 @@ from PySide6.QtCore import QObject, Signal
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 47321
 ACTIONS = ("load", "run", "save_file")
+AI_OPS = ("open", "run", "wait", "write_file", "read_blob", "read_blobs", "status", "interrupt")
 CLIENT_HEADER = "X-BlobTerm-Client"
 TIME_HEADER = "X-BlobTerm-Time"
 SIGNATURE_HEADER = "X-BlobTerm-Signature"
 MAX_BODY = 8 * 1024 * 1024
 MAX_CLOCK_SKEW = 120  # seconds
+MAX_AI_WAITING = 64   # concurrent long-polling AI requests
 _HEX_RE = re.compile(r"^[0-9a-fA-F]{16,128}$")
 
 
@@ -88,8 +90,10 @@ def server_proof(token: str, challenge: str) -> str:
     return sign(token, b"blobterm-server:" + challenge.encode("ascii"))
 
 
-def send_signature(token: str, timestamp: str, body: bytes) -> str:
-    return sign(token, b"blobterm-send:" + timestamp.encode("ascii") + b":" + body)
+def send_signature(token: str, timestamp: str, body: bytes, scope: str = "send") -> str:
+    """``scope`` is ``"send"`` (Firefox) or ``"ai/<op>"``, so a body signed for one endpoint is useless on another."""
+    prefix = b"blobterm-send:" if scope == "send" else b"blobterm-" + scope.encode("ascii") + b":"
+    return sign(token, prefix + timestamp.encode("ascii") + b":" + body)
 _EXTENSION_SCHEMES = ("moz-extension://", "chrome-extension://")
 
 
@@ -176,7 +180,9 @@ class _Handler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:  # noqa: N802
         if not self._guard() or not self._client_ok():
             return
-        if self.path.split("?")[0] != "/send":
+        path = self.path.split("?")[0]
+        ai_op = path[len("/ai/"):] if path.startswith("/ai/") else None
+        if path != "/send" and ai_op not in AI_OPS:
             self._reply(404, {"error": "not found"})
             return
         try:
@@ -193,7 +199,8 @@ class _Handler(BaseHTTPRequestHandler):
             self.close_connection = True
             return
         problem = self.bridge.check_signature(self.headers.get(TIME_HEADER, ""),
-                                              self.headers.get(SIGNATURE_HEADER, ""), raw)
+                                              self.headers.get(SIGNATURE_HEADER, ""), raw,
+                                              "send" if ai_op is None else f"ai/{ai_op}")
         if problem:
             self._reply(401, {"error": problem})
             return
@@ -201,6 +208,9 @@ class _Handler(BaseHTTPRequestHandler):
             data = json.loads(raw.decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError):
             self._reply(400, {"error": "body must be JSON"})
+            return
+        if ai_op is not None:
+            self._handle_ai(ai_op, data)
             return
         code = data.get("code") if isinstance(data, dict) else None
         action = data.get("action", "load") if isinstance(data, dict) else None
@@ -215,10 +225,46 @@ class _Handler(BaseHTTPRequestHandler):
         self._reply(200, {"status": "ok", "action": action, "chars": len(code)})
 
 
+    def _handle_ai(self, op: str, data) -> None:
+        from blobterm.ai_session import AIRequest  # local import: keeps this module light
+
+        if not isinstance(data, dict):
+            self._reply(400, {"error": "body must be a JSON object"})
+            return
+        if op == "open":
+            limit = 900.0  # the user may take a while to approve the work dir
+        elif op in ("run", "wait", "write_file"):
+            try:
+                limit = max(1, min(int(data.get("timeout_seconds") or 120), 1800)) + 30.0
+            except (TypeError, ValueError):
+                self._reply(400, {"error": "timeout_seconds must be an integer"})
+                return
+        else:
+            limit = 30.0
+        with self.bridge._ai_lock:
+            if self.bridge._ai_waiting >= MAX_AI_WAITING:
+                self._reply(503, {"error": "too many AI requests waiting"})
+                return
+            self.bridge._ai_waiting += 1
+        try:
+            request = AIRequest(op, data)
+            self.bridge.ai_request.emit(request)  # queued to the GUI thread
+            answered = request.wait(limit)
+        finally:
+            with self.bridge._ai_lock:
+                self.bridge._ai_waiting -= 1
+        if not answered:
+            request.expired = True
+            self._reply(504, {"error": "BlobTerm did not answer in time"})
+            return
+        self._reply(200, request.result)
+
+
 class BlobTermBridge(QObject):
     """Runs the HTTP bridge in a daemon thread and re-emits payloads as a Qt signal."""
 
     payload_received = Signal(str, str)  # code, action
+    ai_request = Signal(object)          # blobterm.ai_session.AIRequest
 
     def __init__(self, host: str = DEFAULT_HOST, port: int = DEFAULT_PORT,
                  parent: Optional[QObject] = None, token: Optional[str] = None) -> None:
@@ -226,6 +272,8 @@ class BlobTermBridge(QObject):
         self.token = token or load_or_create_token()
         self._seen: dict[str, float] = {}  # signature -> expiry (replay protection)
         self._seen_lock = threading.Lock()
+        self._ai_lock = threading.Lock()
+        self._ai_waiting = 0
         self.host = host
         self._requested_port = port
         self._server: Optional[ThreadingHTTPServer] = None
@@ -236,7 +284,7 @@ class BlobTermBridge(QObject):
     def running(self) -> bool:
         return self._server is not None
 
-    def check_signature(self, timestamp: str, signature: str, body: bytes) -> Optional[str]:
+    def check_signature(self, timestamp: str, signature: str, body: bytes, scope: str = "send") -> Optional[str]:
         """``None`` if the request is authentic, else a short reason."""
         if not timestamp or not signature:
             return "not paired: open the extension options and paste the BlobTerm pairing code"
@@ -247,7 +295,7 @@ class BlobTermBridge(QObject):
         now = time.time()
         if abs(now - ts) > MAX_CLOCK_SKEW:
             return "request expired (check the system clock)"
-        expected = send_signature(self.token, timestamp, body)
+        expected = send_signature(self.token, timestamp, body, scope)
         if not hmac.compare_digest(expected, signature.lower()):
             return "bad signature: the pairing code in the extension doesn't match"
         with self._seen_lock:

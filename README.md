@@ -1,10 +1,12 @@
 # BlobTerm
 
 A Linux terminal built for the copy‑paste workflow with AI assistants.
-Every command you run becomes a **red input blob**, and everything it prints
-becomes a **teal output blob** with its exit code, working directory and
+Every command you run becomes an **amber input blob**, and everything it prints
+becomes a **cyan output blob** with its exit code, working directory and
 timing. Multi-line scripts pasted from a chat run as one unit, and every blob
-can be copied, re-run, edited or saved with one click.
+can be copied, re-run, edited or saved with one click. Local AI agents
+(OpenCode) can run their own **violet blobs** in a sandbox, and you watch
+them live.
 
 <img src="assets/blobterm.png" width="128" alt="BlobTerm icon">
 
@@ -34,8 +36,126 @@ can be copied, re-run, edited or saved with one click.
   (about 100 KB). The file is private (`0600`), commands over 100 KB are
   skipped, and, as in bash, **commands starting with a space aren't saved**.
   `blobterm --clear-history` (or `python main.py --clear-history`) erases it.
+- **Your own colors**: **🎨 Colors** lets you pick every color, both the blob
+  colors (yours, AI, output, backgrounds, badges) and the 16 ANSI colors programs
+  use in their output. Changes apply immediately. Only the colors you change are
+  saved, in `~/.config/blobterm/colors.json` (override with `$BLOBTERM_COLORS`).
+  You can also edit that file by hand, for example
+  `{"output": "#00ff88", "ansi": [null, "#ff5555"]}`. Delete it, or press
+  *Reset to defaults*, to go back to the built-in Midnight violet/amber scheme.
 - **Crash recovery**: if the shell exits, a banner offers a one-click restart.
   Running a command also restarts it.
+
+## AI agents (OpenCode)
+
+BlobTerm includes an [MCP](https://modelcontextprotocol.io/) server, so an
+OpenCode agent can run commands in BlobTerm and read back their output.
+
+```bash
+blobterm --setup-opencode     # or: BlobTerm-x86_64.AppImage --setup-opencode
+```
+
+This adds a `blobterm` server to `~/.config/opencode/opencode.json` (the old
+file is backed up as `opencode.json.blobterm-backup`). It also adds a
+**`blobterm` agent** that starts from "deny everything". It may only use
+BlobTerm and ask you questions: no own shell, no edits, no file reading on
+the host (it uses `cat` inside the sandbox), no subagents, no other MCP
+servers, no web. Everything it does goes through
+BlobTerm. Restart OpenCode, keep BlobTerm running, and pick the agent with Tab.
+(Other agents can call the BlobTerm tools too, but they keep their own
+unsandboxed shell.)
+
+**Rules the AI can't break.** The kernel enforces them with
+[bubblewrap](https://github.com/containers/bubblewrap) (`sudo apt install
+bubblewrap`); they are not instructions the AI is asked to follow:
+
+- The **work directory** is the folder OpenCode runs in. It is the only folder
+  of yours the AI can see or write. `~/.ssh`, `~/.config`, browser profiles and
+  your other projects don't exist inside the sandbox, and `/usr` and `/etc` are
+  read-only. A work directory must be a project folder inside your home. Your
+  home itself, hidden folders (`~/.config`, `~/.ssh` …), anything outside home
+  (`/tmp`, `/mnt` …) and folders nested inside another AI's work directory are
+  refused. The folder is checked again every time the sandboxed shell
+  restarts.
+- **No network** until you tick **🌐 Network** for that session. Ticking it
+  restarts the AI's shell. Install **passt** (`sudo apt install passt`) so
+  that "network on" means *internet only*. The AI gets its own network through
+  `pasta`, and a firewall inside it (nftables, which the AI can't change)
+  blocks your LAN (router, NAS, printers), this computer's own addresses,
+  localhost, the X display and D-Bus. DNS still works. Without passt, BlobTerm
+  warns you first and then has to share your computer's network.
+- **Git is read-only for the AI**: `git status`, `diff` and `log` work, but
+  commits are yours. The whole `.git` folder is locked, so the AI can't plant
+  hooks or `core.fsmonitor`, which would run *outside* the sandbox the next
+  time you (or your prompt) run git there.
+- **OpenCode's project config is locked too:** `.opencode/`, `opencode.json`
+  and `opencode.jsonc` are read-only for the AI. OpenCode loads them outside
+  the sandbox, so they could otherwise add MCP servers or loosen permissions.
+  Where these (or `.git`) don't exist, BlobTerm puts empty placeholders there
+  during the session (an empty folder, or `{}`) and removes them afterwards.
+- Also read-only, if they already exist anywhere in the work dir:
+  - nested git repos and OpenCode configs;
+  - hook setups (`.husky`, `.pre-commit-config.yaml`, `lefthook.yml`, a
+    `core.hooksPath` folder);
+  - `AGENTS.md` / `CLAUDE.md`, which your other, unsandboxed OpenCode agents
+    read;
+  - `.envrc`, `.vscode` and `.idea`.
+- These locks are mounts that hold for the sandbox's whole life, so background
+  jobs can't get around them. If one of these files is replaced on your side
+  (an editor's save, `git checkout`, `git clean`), BlobTerm restarts the AI's
+  sandbox right away so it's locked again, and tells you. If the AI *creates*
+  such a file or repo, BlobTerm shows a warning (checked after each command,
+  every 15 s, and when the session ends). Look at it before using git or
+  OpenCode there.
+- **Known limitation:** a read-only lock covers the file that was there when
+  the sandbox started. If you replace a locked file *in the project root*
+  while an AI session runs (an editor's save, `git checkout`/`pull` touching
+  `opencode.json`, `AGENTS.md`, `.envrc` …), BlobTerm restarts the sandbox
+  within milliseconds to lock the new file. An AI that is deliberately racing
+  in the background can still write to it in that instant. The warning always
+  appears: when it does, re-check the file's contents before git or OpenCode
+  use it. Locked folders such as `.git` and `.opencode/` aren't affected,
+  because their lock stays in place.
+- The sandbox, including its network helper, dies with BlobTerm even if
+  BlobTerm crashes. Programs the AI starts listening on a port aren't
+  reachable from your computer or your network. More generally, treat what an
+  AI writes (scripts, Makefiles, `package.json` scripts) as untrusted until
+  you've read it.
+- No access to your display, D-Bus or ssh-agent, and a minimal environment, so
+  API keys in BlobTerm's environment aren't passed on.
+- The first time an AI asks for a folder, BlobTerm asks you to **Allow** or
+  **Deny** it, or to pick a different one. "Always allow" remembers the folder
+  in `~/.config/blobterm/ai-workdirs.json`.
+
+**Two modes, switched automatically.** The mode bar shows **👤 You** and one
+**🤖** button per connected AI (each OpenCode session gets its own sandboxed
+shell). When an AI runs a command, BlobTerm shows that AI's feed. As soon as
+you type, you're back in your own terminal. The input box always runs commands
+in *your* shell and always has *your* history. AI cards have no ▶ Run or
+✎ Edit button, so AI-written text is never one click away from running
+unsandboxed. In an AI's view, Ctrl+C interrupts the AI's command.
+
+**Separate histories.** Your commands go to `history.jsonl.gz`. AI commands go
+to `ai-history.jsonl.gz` in the same folder (override with
+`$BLOBTERM_AI_HISTFILE`), each with **who ran it** (agent · model), the
+client, and the work directory. **📜 AI history** lists them (every AI command,
+including ones that start with a space). An AI can read back
+only its own blobs, never yours.
+
+Tools the agent gets: `run` (command or multi-line script, returns the exit code
+and output), `wait` (long commands), `write_file`, `read_blobs`, `read_blob`
+(paged full output), `status` and `interrupt`. In the AI header you can
+**⏹ Interrupt** a command or **✕ End session**. After you end a session, the
+agent is told so, and it has to be approved again (even in a remembered folder)
+before it can run anything.
+
+To set it up by hand (for example a project `opencode.jsonc`):
+
+```jsonc
+{ "mcp": { "servers": { "blobterm": {
+    "type": "local", "command": ["/path/to/BlobTerm-x86_64.AppImage", "--mcp"],
+    "protocol": "legacy", "codemode": false } } } }
+```
 
 ## Keyboard
 
@@ -166,8 +286,11 @@ src/blobterm/
   blob_manager.py   turns parser events into cards
   blob_model.py     BlockModel data class
   paste_guard.py    stages multi-line blobs into temp scripts
-  history.py        persistent gzip command history
-  ipc_server.py     localhost bridge for the Firefox extension
+  history.py        persistent gzip command history (yours and the AIs')
+  ipc_server.py     localhost bridge (Firefox extension, MCP server)
+  ai_session.py     AI sessions: sandboxed shell, own blobs, bridge operations
+  mcp_server.py     MCP stdio server for OpenCode, --setup-opencode
+  sandbox.py        bubblewrap sandbox + work-dir validation
   ansi.py           ANSI decoding, stripping, HTML export
   shortcuts.py      app-wide key handling, paste-to-file
   theme.py          colors + stylesheet
