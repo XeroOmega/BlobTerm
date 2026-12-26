@@ -1,0 +1,20 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "2.0.0-dev"
+edition = "2024"
+rust-version = "1.93"
+license = "MIT"
+repository = "https://github.com/XeroOmega/BlobTerm"
+
+[workspace.dependencies]
+# Pinned: libcosmic's API isn't stable yet.
+libcosmic = { git = "https://github.com/pop-os/libcosmic", rev = "ea55b4848667f4ade977f81b302cf72e6a99e9b4", default-features = false }
+
+[profile.release]
+lto = "thin"
+codegen-units = 4
+strip = true
+panic = "abort"

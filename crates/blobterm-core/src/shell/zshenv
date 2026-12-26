@@ -1,0 +1,4 @@
+# ---- BlobTerm zsh env shim (generated) ----
+ZDOTDIR="${BLOBTERM_ORIG_ZDOTDIR:-$HOME}"
+[ -f "$ZDOTDIR/.zshenv" ] && . "$ZDOTDIR/.zshenv"
+ZDOTDIR="$BLOBTERM_INIT_DIR"

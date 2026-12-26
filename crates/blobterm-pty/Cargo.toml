@@ -1,0 +1,16 @@
+[package]
+name = "blobterm-pty"
+description = "BlobTerm PTY engine: spawn a shell on a pseudo-terminal and stream its output"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lib]
+doctest = false
+
+[dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+blobterm-core = { path = "../blobterm-core" }

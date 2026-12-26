@@ -1,0 +1,45 @@
+# ---- BlobTerm zsh integration (generated) ----
+ZDOTDIR="${BLOBTERM_ORIG_ZDOTDIR:-$HOME}"
+unset BLOBTERM_INIT_DIR BLOBTERM_ORIG_ZDOTDIR
+[ -f "$ZDOTDIR/.zprofile" ] && [[ -o login ]] && . "$ZDOTDIR/.zprofile"
+[ -f "$ZDOTDIR/.zshrc" ] && . "$ZDOTDIR/.zshrc"
+
+unset zle_bracketed_paste
+setopt HIST_IGNORE_SPACE
+autoload -Uz add-zsh-hook
+
+__blobterm_urlencode() {
+    emulate -L zsh
+    local LC_ALL=C s="$1" out="" c i
+    for (( i = 1; i <= ${#s}; i++ )); do
+        c="${s[i]}"
+        case "$c" in
+            [a-zA-Z0-9/._~-]) out+="$c" ;;
+            *) out+="$(printf '%%%02X' "'$c")" ;;
+        esac
+    done
+    print -rn -- "$out"
+}
+
+# First precmd hook: remember the command's exit status.
+__blobterm_precmd() { typeset -g __blobterm_rc=$? }
+
+# Last precmd hook: report status + cwd and install our prompt, re-asserting
+# its place at the end so themes (p10k, starship, ...) can't override it.
+__blobterm_prompt() {
+    printf '\e]133;D;%s;bt=@NONCE@;cwd=%s\a' "${__blobterm_rc:-0}" "$(__blobterm_urlencode "$PWD")"
+    PS1=$'%{\e]133;A;bt=@NONCE@\a%}%# %{\e]133;B;bt=@NONCE@\a%}'
+    PS2=''
+    RPROMPT=''
+    RPS1=''
+    precmd_functions=(${precmd_functions:#__blobterm_prompt} __blobterm_prompt)
+}
+
+__blobterm_preexec() {
+    printf '\e]133;C;bt=@NONCE@\a'
+}
+
+precmd_functions=(__blobterm_precmd ${precmd_functions:#__blobterm_(precmd|prompt)} __blobterm_prompt)
+add-zsh-hook preexec __blobterm_preexec
+typeset +x PS1 PROMPT PS2 2>/dev/null
+export BLOBTERM=1

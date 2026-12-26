@@ -1,0 +1,10 @@
+[package]
+name = "blobterm"
+description = "A terminal that treats commands and output as blobs – with sandboxed AI agents"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+libcosmic = { workspace = true, features = ["winit", "wayland", "x11", "tokio", "wgpu", "multi-window", "dbus-config", "a11y"] }
