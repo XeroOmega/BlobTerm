@@ -8,7 +8,7 @@ mod render;
 mod shell;
 
 const USAGE: &str = "\
-usage: blobterm [--shell SHELL] [--cwd DIR] [--clear-history] [--mcp] [--setup-opencode] [--version]
+usage: blobterm [--shell SHELL] [--cwd DIR] [--clear-history] [--mcp] [--setup-opencode[-windows]] [--version]
 
 Blob-based terminal for AI-sized commands.
 
@@ -17,6 +17,8 @@ Blob-based terminal for AI-sized commands.
   --clear-history    delete the saved command history and exit
   --mcp              run the MCP server for AI agents on stdin/stdout (started by OpenCode)
   --setup-opencode   register BlobTerm's MCP server and a sandbox-only 'blobterm' agent in OpenCode
+  --setup-opencode-windows
+                     the same for OpenCode on Windows (run inside WSL; OpenCode starts it via wsl.exe)
   --version          show the version and exit";
 
 /// On X11, libxkbcommon and libxkbcommon-x11 must come from the same install:
@@ -79,8 +81,17 @@ fn main() {
         };
         match flag.as_str() {
             "--mcp" => std::process::exit(blobterm_mcp::main()),
-            "--setup-opencode" => {
-                match blobterm_mcp::setup::setup_opencode(&blobterm_mcp::setup::opencode_config_dir(), &blobterm_mcp::setup::mcp_command()) {
+            "--setup-opencode" | "--setup-opencode-windows" => {
+                let target = if flag == "--setup-opencode" {
+                    Ok((blobterm_mcp::setup::opencode_config_dir(), blobterm_mcp::setup::mcp_command()))
+                } else {
+                    blobterm_mcp::setup::windows_target()
+                };
+                let (dir, command) = target.unwrap_or_else(|e| {
+                    eprintln!("blobterm: {e}");
+                    std::process::exit(1)
+                });
+                match blobterm_mcp::setup::setup_opencode(&dir, &command) {
                     Ok(lines) => {
                         for l in lines {
                             println!("{l}");

@@ -112,6 +112,8 @@ pub struct Session {
     pub ended_by_user: bool,
     pub closed: bool,
     pub ready: bool,
+    /// The current shell has shown a prompt at least once (a start failure exits before that).
+    prompted: bool,
     next_blob: u64,
     current: Option<String>,
     waiters: HashMap<String, Vec<Waiter>>,
@@ -158,6 +160,7 @@ impl Session {
             ended_by_user: false,
             closed: false,
             ready: false,
+            prompted: false,
             next_blob: 1,
             current: None,
             waiters: HashMap::new(),
@@ -191,6 +194,7 @@ impl Session {
     // -- shell ---------------------------------------------------------------------
     fn start_shell(&mut self, sh: &mut Shared) {
         self.ready = false;
+        self.prompted = false;
         // Re-check on every (re)start: the work dir may have been swapped since approval.
         match validate_workdir(&self.workdir.to_string_lossy(), &sh.home, &sh.protected) {
             Ok(p) if p == self.workdir => {}
@@ -323,6 +327,7 @@ impl Session {
             self.on_finished(130, false, sh); // a prompt without a D mark (e.g. Ctrl+C)
         }
         self.ready = true;
+        self.prompted = true;
         if self.current.is_none() && !self.queued.is_empty() {
             let (id, reply, timeout) = self.queued.remove(0);
             self.launch_blob(&id, reply, timeout, sh);
@@ -362,6 +367,18 @@ impl Session {
     fn on_shell_exit(&mut self, code: i32, sh: &mut Shared) {
         if self.closed || !self.failed.is_empty() {
             return;
+        }
+        // The helper refused to start (a guard or the firewall couldn't be set up):
+        // retrying can't help and must never fall back to a weaker sandbox.
+        if code == blobterm_sandbox::EXIT_GUARD_FAILED {
+            return self.fail("the sandbox could not lock the protected files (see the message above); the session was stopped", sh);
+        }
+        if code == blobterm_sandbox::EXIT_FIREWALL_FAILED {
+            return self.fail("the sandbox firewall could not be set up, so the network stays off; the session was stopped", sh);
+        }
+        if !self.prompted {
+            let hint = blobterm_sandbox::launch::start_failure_hint().map(|h| format!(" – {h}")).unwrap_or_default();
+            return self.fail(&format!("the sandboxed shell exited while starting (status {code}){hint}"), sh);
         }
         let now = Instant::now();
         self.exit_restarts.retain(|t| now - *t < RESTART_WINDOW);

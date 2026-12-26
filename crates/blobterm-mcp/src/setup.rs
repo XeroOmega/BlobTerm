@@ -47,6 +47,55 @@ pub fn mcp_command() -> Vec<String> {
     vec![exe, "--mcp".into()]
 }
 
+/// Running inside WSL (Windows Subsystem for Linux)?
+pub fn in_wsl() -> bool {
+    std::env::var_os("WSL_DISTRO_NAME").is_some_and(|d| !d.is_empty())
+        || Path::new("/proc/sys/fs/binfmt_misc/WSLInterop").exists()
+        || fs::read_to_string("/proc/sys/kernel/osrelease").is_ok_and(|r| r.to_ascii_lowercase().contains("microsoft"))
+}
+
+/// For OpenCode running on **Windows**: its config dir (under the Windows user
+/// profile, seen from WSL) and the command that starts this BlobTerm's MCP
+/// server inside this WSL distro.
+pub fn windows_target() -> Result<(PathBuf, Vec<String>), String> {
+    if !in_wsl() {
+        return Err("--setup-opencode-windows only works inside WSL (run it in your WSL terminal)".into());
+    }
+    let distro = std::env::var("WSL_DISTRO_NAME").ok().filter(|d| !d.is_empty()).ok_or("WSL_DISTRO_NAME isn't set")?;
+    let cmd = ["cmd.exe", "/mnt/c/Windows/System32/cmd.exe"]
+        .into_iter()
+        .find_map(|c| {
+            std::process::Command::new(c)
+                .args(["/d", "/c", "echo %USERPROFILE%"])
+                .current_dir(if Path::new("/mnt/c").is_dir() { "/mnt/c" } else { "/" }) // no UNC-path warning
+                .stderr(std::process::Stdio::null())
+                .output()
+                .ok()
+                .filter(|o| o.status.success())
+        })
+        .ok_or("can't run cmd.exe (is Windows interop enabled in /etc/wsl.conf?)")?;
+    let profile = String::from_utf8_lossy(&cmd.stdout).trim().to_string();
+    if profile.is_empty() || profile.contains('%') {
+        return Err("can't find your Windows user profile (%USERPROFILE%)".into());
+    }
+    let out = std::process::Command::new("wslpath")
+        .args(["-u", &profile])
+        .output()
+        .map_err(|e| format!("can't run wslpath: {e}"))?;
+    let profile = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
+    if !out.status.success() || !profile.is_dir() {
+        return Err(format!("your Windows profile {} isn't reachable from WSL", profile.display()));
+    }
+    let [exe, _] = <[String; 2]>::try_from(mcp_command()).map_err(|_| "unexpected MCP command")?;
+    let mut command = vec!["wsl.exe".to_string(), "-d".into(), distro, "--exec".into()];
+    if exe.ends_with(".AppImage") && !Path::new("/dev/fuse").exists() {
+        // WSL often has no FUSE: let the AppImage unpack itself instead of mounting
+        command.extend(["/usr/bin/env".into(), "APPIMAGE_EXTRACT_AND_RUN=1".into()]);
+    }
+    command.extend([exe, "--mcp".into()]);
+    Ok((profile.join(".config").join("opencode"), command))
+}
+
 pub fn opencode_config_dir() -> PathBuf {
     blobterm_bridge::auth::config_dir().join("opencode")
 }

@@ -26,6 +26,24 @@ pub fn helper_path() -> Option<PathBuf> {
     [dir.join("blobterm-sandbox-init"), dir.join("../blobterm-sandbox-init")].into_iter().find(|p| p.is_file())
 }
 
+/// A likely reason when the sandbox dies before its first prompt, if one is known.
+pub fn start_failure_hint() -> Option<String> {
+    let read = |p: &str| fs::read_to_string(p).ok().map(|s| s.trim().to_string());
+    if read("/proc/sys/kernel/apparmor_restrict_unprivileged_userns").as_deref() == Some("1") {
+        return Some(
+            "AppArmor restricts user namespaces on this system (Ubuntu 24.04+), which bubblewrap needs. \
+             See \"Ubuntu 24.04 and AppArmor\" in BlobTerm's README for the one-file fix"
+                .into(),
+        );
+    }
+    if read("/proc/sys/kernel/unprivileged_userns_clone").as_deref() == Some("0")
+        || read("/proc/sys/user/max_user_namespaces").as_deref() == Some("0")
+    {
+        return Some("unprivileged user namespaces are disabled on this system (sysctl), which bubblewrap needs".into());
+    }
+    None
+}
+
 #[derive(Debug, Clone)]
 pub struct Options {
     pub network: bool,
