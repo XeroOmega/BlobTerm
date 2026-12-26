@@ -50,19 +50,16 @@ From the Python version and review passes 2–6:
 - [ ] Read-only if present: husky, pre-commit, lefthook, `AGENTS.md`, `CLAUDE.md`, `.envrc`, `.vscode`, `.idea`, `.claude`, `.mcp.json`, `.cursor`, `.gemini`, `.codex`, `.continue`, `.windsurf`, `.aider.conf.yml`, and `core.hooksPath` dirs.
 - [ ] Nested markers that exist at start, and unreadable folders, are read-only; all are mounted, and the session fails above the cap; parent dirs are pinned (bound onto themselves).
 - [ ] Marker scan (depth 32 / 200k entries, opens nothing) after each command, every 15 s and on close, off the GUI thread; warns about markers the AI created; no false warning for placeholders.
-- [ ] **Review 6, H-1: no path strings between check and mount.** Open every bind source (work dir, protected names, nested markers, parent pins) as an `O_PATH` fd: `openat2(RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS)` from the work-dir fd, or a component-by-component `O_NOFOLLOW` walk. Pass the fds with `--bind-fd` / `--ro-bind-fd`. After start, read the sandbox's `/proc/<pid>/mountinfo` (pid from `--info-fd`) and check that each guard sits at the expected path with the expected dev/inode; kill the sandbox if not. Test: a symlink swapped between scan and mount must never expose a host folder.
-- [ ] Review 6, M-1: count bwrap arguments (its limit is 9000; better to pass them with `--args FD`). Fail closed with a clear message above the cap.
+- [x] **Review 6, H-1: no path strings between check and mount.** Done differently and more thoroughly than first planned: bwrap binds only the work dir; `blobterm-sandbox-init` builds every guard inside the namespace through fds (`openat2` RESOLVE_BENEATH|NO_SYMLINKS, `open_tree`/`move_mount`/`mount_setattr`), checks each target's dev/inode against the scan, re-verifies each guard is a read-only mount root, then switches to your uid in a new user namespace (locks the mounts) and drops all capabilities. Tests: replaced repo, symlinked parent (the H-1 attack), symlinked root name all fail closed (exit 96). Original idea: Open every bind source (work dir, protected names, nested markers, parent pins) as an `O_PATH` fd: `openat2(RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS)` from the work-dir fd, or a component-by-component `O_NOFOLLOW` walk. Pass the fds with `--bind-fd` / `--ro-bind-fd`. After start, read the sandbox's `/proc/<pid>/mountinfo` (pid from `--info-fd`) and check that each guard sits at the expected path with the expected dev/inode; kill the sandbox if not. Test: a symlink swapped between scan and mount must never expose a host folder.
+- [x] Review 6, M-1: gone: guards are no longer bwrap arguments (cap 8192 guards). Original note: count bwrap arguments (its limit is 9000; better to pass them with `--args FD`). Fail closed with a clear message above the cap.
 - [ ] Review 6, M-2: identity (dev/inode) check covers nested locked files too, not just root entries.
-- [ ] Review 6, M-3: don't scan or pin inside `node_modules`, `.venv`, `venv`, `target` or `__pycache__` (EXDEV/EBUSY breaks `npm ci` and `rm -rf`). Document that moving files across locked folders makes a copy.
+- [x] Review 6, M-3 (scan side; README text still to do): don't scan or pin inside `node_modules`, `.venv`, `venv`, `target` or `__pycache__` (EXDEV/EBUSY breaks `npm ci` and `rm -rf`). Document that moving files across locked folders makes a copy.
 - [ ] Review 6, L-1/L-2: collect unreadable folders in the initial scan (don't blame the AI); keep separate budgets for identity restarts and shell exits.
 - [ ] Identity watch (inotify) → kill and re-lock the sandbox; restart budget; known limitation documented (the replace race, accepted by the user).
 - [ ] Network: off by default. When on: pasta `--config-net --no-map-gw -T none -U none -t none -u none`, plus nftables inside the netns. The firewall rejects private, LAN, link-local, CGNAT and multicast ranges, the host's own addresses and on-link prefixes (one rule per range), and allows DNS to the resolver. Without pasta: explicit confirmation before sharing the host network.
-- [ ] `setpriv --pdeathsig KILL` (or `prctl` in the child) so the sandbox dies with BlobTerm.
-- [ ] NEW: Landlock (best available ABI):
-  - filesystem: read/execute only on the system paths;
-  - read/write only on the work dir, `/tmp` and `$HOME` (tmpfs);
-  - network (ABI 4 or later): no TCP bind, and TCP connect only when network is on.
-- [ ] NEW: seccomp deny-list:
+- [x] `prctl(PR_SET_PDEATHSIG)` in the PTY child (replaces setpriv) so the sandbox dies with BlobTerm.
+- [x] NEW: Landlock (best available ABI): read/execute on the system paths, read-write on the work dir, `$HOME` (tmpfs), `/tmp`, `/var/tmp`, `/run`, `/dev`; no device nodes; `/` itself not writable. Scopes (ABI 6+): no abstract-unix sockets or signals outside the sandbox (tested against a host abstract socket with host networking). Network rules deliberately not used: the netns and firewall already decide, and local test servers must keep working.
+- [x] NEW: seccomp deny-list (classic BPF, default allow; x32/i386 refused):
   - `ptrace`, `process_vm_*`, `keyctl`/`add_key`/`request_key`;
   - `bpf`, `perf_event_open`, `userfaultfd`;
   - `mount`-family calls, `unshare`/`setns`/`clone3` with namespace flags;
@@ -115,4 +112,4 @@ From the Python version and review passes 2–6:
 6. GUI: feed, cards, input, raw view, mode bar, dialogs, colours.
 7. Packaging: AppImage, `.deb`, release build.
 8. Windows/WSL2.
-9. Review passes until clean, then publish v2.0.0.
+9. Review passes until clean, then publish v2.0.0. Before pushing: remove the v1 Python code from `main` so only v2 remains (user request; confirm the exact method with the user first).
