@@ -10,7 +10,7 @@ them live.
 
 <img src="assets/blobterm.png" width="128" alt="BlobTerm icon">
 
-<!-- screenshot: docs/screenshot.png -->
+![BlobTerm main window](docs/screenshot.png)
 
 Version 2 is a rewrite in Rust with [libcosmic](https://github.com/pop-os/libcosmic):
 a single 13 MB binary with the native COSMIC look (it follows your system's
