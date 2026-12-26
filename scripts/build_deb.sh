@@ -44,7 +44,7 @@ Version: $DEB_VERSION
 Architecture: $ARCH
 Maintainer: XeroOmega <XeroOmega@users.noreply.github.com>
 Installed-Size: $SIZE
-Depends: libc6 (>= $GLIBC), libxkbcommon0, libxkbcommon-x11-0, libgcc-s1, bubblewrap (>= 0.8)
+Depends: libc6 (>= $GLIBC), libxkbcommon0, libxkbcommon-x11-0, libgcc-s1, bubblewrap
 Recommends: passt, nftables, libvulkan1 | libegl1
 Section: utils
 Priority: optional

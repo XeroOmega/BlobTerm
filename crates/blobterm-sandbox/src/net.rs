@@ -17,8 +17,10 @@ fn which(name: &str) -> Option<PathBuf> {
     })
 }
 
+/// `pasta` on PATH. Debug builds (tests) can override it with `$BLOBTERM_PASTA`.
 pub fn pasta_path() -> Option<PathBuf> {
-    match std::env::var_os("BLOBTERM_PASTA").filter(|v| !v.is_empty()) {
+    let over = if cfg!(debug_assertions) { std::env::var_os("BLOBTERM_PASTA").filter(|v| !v.is_empty()) } else { None };
+    match over {
         Some(p) => {
             let p = PathBuf::from(p);
             (unsafe { libc::access(std::ffi::CString::new(p.as_os_str().as_encoded_bytes()).ok()?.as_ptr(), libc::X_OK) } == 0)
