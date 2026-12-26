@@ -11,11 +11,15 @@ use crate::plan::Plan;
 use crate::spec::SandboxSpec;
 use crate::{net, scan};
 
-/// Where the helper binary is: `$BLOBTERM_SANDBOX_INIT`, next to the running
-/// program, or (cargo tests) in the target dir.
+/// Where the helper binary is: next to the running program, or (cargo tests) in
+/// the target dir. Debug builds also honour `$BLOBTERM_SANDBOX_INIT`; release
+/// builds never take the helper — the code that sets up every guard — from the
+/// environment.
 pub fn helper_path() -> Option<PathBuf> {
-    if let Some(p) = std::env::var_os("BLOBTERM_SANDBOX_INIT").filter(|v| !v.is_empty()) {
-        return Some(p.into());
+    if cfg!(debug_assertions) {
+        if let Some(p) = std::env::var_os("BLOBTERM_SANDBOX_INIT").filter(|v| !v.is_empty()) {
+            return Some(p.into());
+        }
     }
     let exe = std::env::current_exe().ok()?;
     let dir = exe.parent()?;

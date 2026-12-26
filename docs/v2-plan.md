@@ -97,6 +97,28 @@ From the Python version and review passes 2–6:
 - Colours: defaults are Midnight violet/amber. In v2 the COSMIC theme is the base: blob accents stay user-configurable, and the window follows the system theme.
 - Output memory cap: 8 MB per block, with the first 1 MB kept.
 
+## Notes from phase 6 (GUI testing)
+
+- X11 works natively and so does Wayland. A crash in
+  `xkb_x11_keymap_new_from_device` came from a mismatched libxkbcommon /
+  libxkbcommon-x11 pair on the test machine (a 1.14 beta in `/usr/local`).
+  `check_xkb_pair()` warns about this on stderr, and the AppImage bundles a
+  matched pair.
+- `ESC[K` after `\r` erases to the end of the line. v1 blanked the whole line, so
+  `\rtext ESC[K` progress lines vanished.
+- `Pty::spawn_channel`: the sink uses `try_send` and gives up once `stop()`
+  starts. Before, a full channel could deadlock stop/join (regression test).
+- A late prompt mark is no longer misread as Ctrl+C. Commands sent between a D
+  mark and the next prompt wait in a queue.
+- All producers go through a bounded inbox with one coalesced wake-up, so
+  `drain()` takes at most 12 ms per call. Timers run only while something is
+  pending, so an idle window doesn't wake up.
+- 💾 Save asks in-app first (no-follow write); 📂 Browse… opens the portal. A
+  missing or broken file-chooser portal used to hang Save silently.
+- strace/gdb don't work for the AI (ptrace is denied by seccomp). Moving files
+  across locked folders makes a copy (EXDEV), and removing a locked mount point
+  fails with EBUSY.
+
 ## Windows (phase W)
 
 - GUI: the same libcosmic app, built for Windows (`portable-pty`/ConPTY for your own shell: PowerShell, or WSL bash).
